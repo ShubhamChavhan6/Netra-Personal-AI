@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NETRA — Personal AI Assistant</title>
+    <meta name="description" content="NETRA (नेत्र) — Your on-demand, zero-background-drain personal AI assistant powered by Gemini 1.5 Flash." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <!-- Marked.js for markdown rendering -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+    <!-- ── Animated Background ── -->
+    <div class="bg-orbs" aria-hidden="true">
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+        <div class="orb orb-3"></div>
+    </div>
+
+    <!-- ── App Shell ── -->
+    <div class="app-shell">
+
+        <!-- ── Sidebar ── -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-logo">
+                <div class="logo-eye" aria-hidden="true">
+                    <div class="eye-outer">
+                        <div class="eye-inner">
+                            <div class="eye-pupil"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="logo-text">
+                    <span class="logo-name">NETRA</span>
+                    <span class="logo-subtitle">नेत्र · Personal AI</span>
+                </div>
+            </div>
+
+            <div class="sidebar-status" id="sidebarStatus">
+                <div class="status-dot" id="statusDot"></div>
+                <span id="statusText">Connecting…</span>
+            </div>
+
+            <nav class="sidebar-nav">
+                <div class="nav-label">CAPABILITIES</div>
+                <div class="capability-item" title="Screen Vision">
+                    <span class="cap-icon">👁</span>
+                    <span class="cap-text">Screen Vision</span>
+                </div>
+                <div class="capability-item" title="Web Search">
+                    <span class="cap-icon">🌐</span>
+                    <span class="cap-text">Web Search</span>
+                </div>
+                <div class="capability-item" title="File Finder">
+                    <span class="cap-icon">📂</span>
+                    <span class="cap-text">File Finder</span>
+                </div>
+                <div class="capability-item" title="App Launcher">
+                    <span class="cap-icon">🚀</span>
+                    <span class="cap-text">App Launcher</span>
+                </div>
+            </nav>
+
+            <div class="sidebar-footer">
+                <button class="btn-clear" id="btnClear" title="Clear conversation">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                    Clear Chat
+                </button>
+            </div>
+        </aside>
+
+        <!-- ── Main Chat Area ── -->
+        <main class="chat-area">
+
+            <!-- Header -->
+            <header class="chat-header">
+                <button class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle sidebar">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                </button>
+                <div class="header-title">
+                    <h1>NETRA</h1>
+                    <span class="header-subtitle" id="headerSubtitle">Initializing…</span>
+                </div>
+                <div class="header-controls">
+                    <!-- Voice Control Buttons -->
+                    <button id="btnVoiceStop" class="voice-ctrl-btn stop-btn" title="Stop speaking (Stop)" aria-label="Stop">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+                    </button>
+                    <button id="btnVoiceSleep" class="voice-ctrl-btn sleep-btn" title="Send to sleep (Sleep)" aria-label="Sleep">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                    </button>
+                    <button id="btnVoiceWake" class="voice-ctrl-btn wake-btn" title="Wake up (Wake up)" aria-label="Wake">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+                    </button>
+                </div>
+                <div class="header-model-badge">Gemini 3.5 Flash</div>
+            </header>
+
+            <!-- ── Thinking Overlay ── -->
+            <div id="thinkingOverlay" class="thinking-overlay">
+                <div class="thinking-dots"><span></span><span></span><span></span></div>
+                <span>NETRA is thinking…</span>
+            </div>
+
+            <!-- Messages -->
+            <div class="messages-container" id="messagesContainer" role="log" aria-live="polite" aria-label="Conversation">
+                <!-- Welcome card -->
+                <div class="welcome-card" id="welcomeCard">
+                    <div class="welcome-eye" aria-hidden="true">
+                        <div class="eye-outer large">
+                            <div class="eye-inner large">
+                                <div class="eye-pupil large"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <h2>नमस्ते, I'm NETRA</h2>
+                    <p>Your on-demand personal AI. I can see your screen, search the web, find your files, and launch applications — all without running in the background.</p>
+                    <div class="welcome-prompts">
+                        <button class="prompt-chip" data-prompt="Netra, look at my screen and tell me what you see" onclick="injectPrompt('Netra, look at my screen and tell me what you see')">👁 Look at my screen</button>
+                        <button class="prompt-chip" data-prompt="Search the web for the latest Gemini API features" onclick="injectPrompt('Search the web for the latest Gemini API features')">🌐 Search the web</button>
+                        <button class="prompt-chip" data-prompt="Find my resume on my laptop" onclick="injectPrompt('Find my resume on my laptop')">📂 Find a file</button>
+                        <button class="prompt-chip" data-prompt="Open GitHub in my browser" onclick="injectPrompt('Open GitHub in my browser')">🚀 Open GitHub</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Input Bar -->
+            <div class="input-bar" id="inputBar">
+                <div class="input-wrapper">
+                    <textarea
+                        id="messageInput"
+                        class="message-input"
+                        placeholder="Ask NETRA anything…"
+                        rows="1"
+                        aria-label="Message input"
+                        autocomplete="off"
+                        spellcheck="true"
+                    ></textarea>
+
+                    <!-- Push-to-Talk Button -->
+                    <button
+                        id="micBtn"
+                        class="mic-btn"
+                        title="Hold to speak (Push-to-Talk)"
+                        aria-label="Push to talk"
+                    >
+                        <svg class="mic-icon" id="micIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                            <line x1="12" y1="19" x2="12" y2="23"/>
+                            <line x1="8" y1="23" x2="16" y2="23"/>
+                        </svg>
+                        <span class="mic-label" id="micLabel">Hold</span>
+                    </button>
+
+                    <!-- Send Button -->
+                    <button id="sendBtn" class="send-btn" title="Send message" aria-label="Send">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="22" y1="2" x2="11" y2="13"/>
+                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                        </svg>
+                    </button>
+                </div>
+                <div class="input-footer">
+                    <span id="voiceStatus" class="voice-status"></span>
+                    <span class="input-hint">Enter to send · Shift+Enter for new line · Hold mic button to speak</span>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <!-- ── Floating Status Capsule HUD ── -->
+    <div id="statusCapsule" class="floating-capsule" aria-live="polite">
+        <div class="capsule-orb"></div>
+        <span class="capsule-brand">NETRA:</span>
+        <span class="capsule-state" id="capsuleStateText">Listening...</span>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
