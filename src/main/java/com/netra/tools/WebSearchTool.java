@@ -198,12 +198,60 @@ public class WebSearchTool {
         }
 
         if (sb.isEmpty()) {
+            String wikiFallback = searchWikipedia(originalQuery);
+            if (wikiFallback != null && !wikiFallback.isBlank()) {
+                return wikiFallback;
+            }
             return String.format(
-                "No direct results found on DuckDuckGo for '%s'. "
+                "No direct results found on DuckDuckGo or Wikipedia for '%s'. "
                 + "Try asking me to open a browser for a broader search.",
                 originalQuery);
         }
 
         return sb.toString().trim();
+    }
+
+    private String searchWikipedia(String query) {
+        log.info("[WebSearchTool] DuckDuckGo returned no direct answer; falling back to Wikipedia search for: '{}'", query);
+        try {
+            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
+            String url = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch="
+                    + encoded + "&format=json&srlimit=4";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("User-Agent", "NETRA-PersonalAI/1.0")
+                    .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response = httpClient().send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                return null;
+            }
+
+            JsonNode results = objectMapper.readTree(response.body()).path("query").path("search");
+            if (!results.isArray() || results.isEmpty()) {
+                return null;
+            }
+
+            StringBuilder sb = new StringBuilder("**Wikipedia Results:**\n");
+            for (JsonNode item : results) {
+                String title = item.path("title").asText("").trim();
+                String rawSnippet = item.path("snippet").asText("")
+                        .replaceAll("<[^>]+>", "")
+                        .replace("&quot;", "\"")
+                        .replace("&amp;", "&")
+                        .replace("&#039;", "'")
+                        .trim();
+                if (!title.isEmpty()) {
+                    sb.append("• **").append(title).append("**: ").append(rawSnippet).append("\n");
+                }
+            }
+            return sb.toString().trim();
+        } catch (Exception e) {
+            log.warn("[WebSearchTool] Wikipedia fallback failed: {}", e.getMessage());
+            return null;
+        }
     }
 }

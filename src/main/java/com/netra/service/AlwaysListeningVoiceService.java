@@ -65,12 +65,14 @@ public class AlwaysListeningVoiceService {
 
     private final GroqTranscriptionService transcriptionService;
     private final AudioPlayerService audioPlayerService;
-    private final NetraAssistant netraAssistant;
+    private final NetraConversationService conversationService;
     private final FloatingStatusCapsule statusCapsule;
     private final ObjectMapper objectMapper;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile VoiceState currentState = VoiceState.STANDBY;
+    private volatile double rollingAmbientRms = 220.0;
+    private volatile byte[] pendingPreBuffer = null;
 
     private Model voskModel;
     private Recognizer recognizer;
@@ -86,7 +88,7 @@ public class AlwaysListeningVoiceService {
             @Value("${netra.follow-up.window-ms:5000}") int followUpWindowMs,
             GroqTranscriptionService transcriptionService,
             AudioPlayerService audioPlayerService,
-            NetraAssistant netraAssistant,
+            NetraConversationService conversationService,
             FloatingStatusCapsule statusCapsule) {
         this.voiceEnabled = voiceEnabled;
         this.modelPath = modelPath;
@@ -95,7 +97,7 @@ public class AlwaysListeningVoiceService {
         this.followUpWindowMs = followUpWindowMs;
         this.transcriptionService = transcriptionService;
         this.audioPlayerService = audioPlayerService;
-        this.netraAssistant = netraAssistant;
+        this.conversationService = conversationService;
         this.statusCapsule = statusCapsule;
         this.objectMapper = new ObjectMapper();
     }
@@ -182,7 +184,7 @@ public class AlwaysListeningVoiceService {
     }
 
     private static final String WAKE_GRAMMAR =
-            "[\"netra\", \"hey netra\", \"wake up\", \"wake up netra\", \"nature\", \"hey nature\", \"neutral\", \"hey neutral\", \"nitro\", \"hey nitro\", \"metro\", \"hey metro\", \"jarvis\", \"hey jarvis\", \"listen\", \"hey\", \"[unk]\"]";
+            "[\"netra\", \"hey netra\", \"wake up\", \"wake up netra\", \"jarvis\", \"hey jarvis\", \"computer\", \"assistant\", \"nature\", \"hey nature\", \"neutral\", \"hey neutral\", \"nitro\", \"hey nitro\", \"metro\", \"hey metro\", \"listen\", \"hey\", \"[unk]\"]";
 
     private void initVosk() throws Exception {
         LibVosk.setLogLevel(LogLevel.WARNINGS);
@@ -215,6 +217,16 @@ public class AlwaysListeningVoiceService {
         if (bytesRead <= 0)
             return;
 
+        // Smoothly track background room noise during standby
+        if (bytesRead >= 2) {
+            short[] shortBuffer = new short[bytesRead / 2];
+            ByteBuffer.wrap(byteBuffer, 0, bytesRead).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shortBuffer);
+            double rms = calculateRms(shortBuffer, shortBuffer.length);
+            if (rms > 40 && rms < 2000) {
+                rollingAmbientRms = rollingAmbientRms * 0.95 + rms * 0.05;
+            }
+        }
+
         boolean wakeTriggered = false;
         if (recognizer.acceptWaveForm(byteBuffer, bytesRead)) {
             String resultJson = recognizer.getResult();
@@ -245,13 +257,15 @@ public class AlwaysListeningVoiceService {
                 return false;
             String lower = text.toLowerCase().trim();
 
-            // Broad phonetic matching for "Netra" & common wake phrases
+            // Broad phonetic matching for "Netra" & universal hands-free wake phrases
             boolean matched = lower.contains("netra")
                     || lower.contains("nethra")
                     || lower.contains("nedra")
                     || lower.contains("hey netra")
                     || lower.contains("wake up")
                     || lower.contains("jarvis")
+                    || lower.contains("computer")
+                    || lower.contains("assistant")
                     || lower.contains("metro")
                     || lower.contains("nitro")
                     || lower.contains("extra")
@@ -273,31 +287,60 @@ public class AlwaysListeningVoiceService {
 
     /**
      * RECORDING mode:
-     * 1. Plays subtle chime
-     * 2. Captures speech until 1.5 seconds of RMS silence
+     * 1. Plays subtle chime and drains mic echo
+     * 2. Captures speech until 1.5 seconds of RMS silence (after >=250ms speech)
      * 3. Sends audio buffer to Groq Whisper
      * 4. Queries LangChain4j NetraAssistant (Gemini 1.5 Flash + Tools)
      * 5. Synthesizes reply through laptop speakers
      * 6. Enters 5-second follow-up window
      */
     private void handleRecording() {
-        log.info("[VoiceService] Emitting wake chime and recording speech…");
-        audioPlayerService.playChime();
-
-        audioLine.flush();
+        byte[] preBuffer = pendingPreBuffer;
+        pendingPreBuffer = null;
 
         ByteArrayOutputStream speechBaos = new ByteArrayOutputStream();
         byte[] byteBuffer = new byte[1024]; // ~32ms chunks
         short[] shortBuffer = new short[512];
 
         long silenceMs = 0;
+        long speechMs = 0;
         long totalRecordingMs = 0;
         long chunkDurationMs = (512 * 1000L) / 16000L; // 32ms
         boolean speechDetected = false;
-        double ambientRms = 0;
-        int calibrationFrames = 0;
-        double speechThreshold = silenceThreshold;
-        double silenceFloor = silenceThreshold * 0.85;
+        int consecutiveSpeechChunks = 0;
+        double speechThreshold = Math.max(silenceThreshold, rollingAmbientRms * 1.35);
+
+        if (preBuffer != null && preBuffer.length > 0) {
+            log.info("[VoiceService] Continuing hands-free follow-up capture seamlessly ({} bytes buffered)…",
+                    preBuffer.length);
+            speechBaos.writeBytes(preBuffer);
+            speechDetected = true;
+            speechMs = 250;
+            consecutiveSpeechChunks = 2;
+        } else {
+            log.info("[VoiceService] Emitting wake chime and recording speech…");
+            // Mute mic briefly while playing wake chime so speaker echo cannot leak into capture
+            if (audioLine != null) {
+                try {
+                    audioLine.stop();
+                    audioLine.flush();
+                } catch (Exception ignored) {
+                }
+            }
+            audioPlayerService.playChime();
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (audioLine != null) {
+                try {
+                    audioLine.flush();
+                    audioLine.start();
+                } catch (Exception ignored) {
+                }
+            }
+        }
 
         while (running.get() && currentState == VoiceState.RECORDING) {
             int bytesRead = audioLine.read(byteBuffer, 0, byteBuffer.length);
@@ -311,28 +354,24 @@ public class AlwaysListeningVoiceService {
                     bytesRead / 2);
             double rms = calculateRms(shortBuffer, bytesRead / 2);
 
-            // Calibrate room ambient noise floor over first ~200ms
-            if (calibrationFrames < 6) {
-                ambientRms = Math.max(ambientRms, rms);
-                calibrationFrames++;
-                if (calibrationFrames == 6) {
-                    speechThreshold = Math.max(silenceThreshold, ambientRms * 1.30);
-                    silenceFloor = Math.max(silenceThreshold * 0.75, ambientRms * 1.12);
-                    log.debug("[VoiceService] Ambient floor: {:.0f}, speechThreshold: {:.0f}, silenceFloor: {:.0f}",
-                            ambientRms, speechThreshold, silenceFloor);
+            if (rms > speechThreshold) {
+                consecutiveSpeechChunks++;
+                speechMs += chunkDurationMs;
+                if (consecutiveSpeechChunks >= 2) {
+                    silenceMs = 0;
+                    speechDetected = true;
+                }
+            } else {
+                consecutiveSpeechChunks = 0;
+                if (speechDetected) {
+                    silenceMs += chunkDurationMs;
                 }
             }
 
-            if (rms > speechThreshold) {
-                silenceMs = 0;
-                speechDetected = true;
-            } else if (speechDetected && rms < silenceFloor) {
-                silenceMs += chunkDurationMs;
-            }
-
-            // Stop condition 1: 1.5 seconds of silence after user spoke
+            // Stop condition 1: User paused after speaking (responsive pause detection!)
             if (speechDetected && silenceMs >= silenceDurationMs) {
-                log.info("[VoiceService] Silence detected ({} ms). Stopping speech capture.", silenceMs);
+                log.info("[VoiceService] User paused ({} ms silence after {} ms speech). Stopping capture and executing immediately.",
+                        silenceMs, speechMs);
                 break;
             }
 
@@ -342,8 +381,8 @@ public class AlwaysListeningVoiceService {
                 break;
             }
 
-            // Stop condition 3: User triggered wake-word but never spoke (5s timeout)
-            if (!speechDetected && totalRecordingMs >= 5000) {
+            // Stop condition 3: User triggered wake-word but never spoke (4.5s timeout)
+            if (!speechDetected && totalRecordingMs >= 4500) {
                 log.info("[VoiceService] No speech detected after wake-word. Returning to standby.");
                 currentState = VoiceState.STANDBY;
                 statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
@@ -361,7 +400,7 @@ public class AlwaysListeningVoiceService {
 
         // Processing & Execution
         currentState = VoiceState.PROCESSING;
-        statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING);
+        statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING, "Understanding...");
         log.info("[VoiceService] Transcribing {} KB audio via Groq Whisper…", pcmData.length / 1024);
         String transcribedText = transcriptionService.transcribe(pcmData);
 
@@ -379,26 +418,43 @@ public class AlwaysListeningVoiceService {
             return;
         }
 
+        // Fast greeting response: "Hey Netra" / "Hey Jarvis" immediately responds without waiting for LLM
+        if (isGreetingCommand(transcribedText)) {
+            log.info("[VoiceService] Direct wake greeting recognized ('{}'). Responding instantly.", transcribedText);
+            currentState = VoiceState.SPEAKING;
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            speakWithMicMuted("Yes Chief, I'm listening.");
+            if (running.get() && currentState == VoiceState.SPEAKING) {
+                currentState = VoiceState.FOLLOW_UP;
+                statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
+            }
+            return;
+        }
+
         try {
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING, "Thinking...");
             log.info("[VoiceService] Executing query via LangChain4j agent…");
-            String reply = netraAssistant.chat(transcribedText);
+            String reply = conversationService.ask(transcribedText);
             log.info("[VoiceService] Agent reply ({} chars): \"{}\"", reply.length(), reply);
 
-            // Audio Playback
+            // Audio Playback (mic muted to prevent speaker echo)
             currentState = VoiceState.SPEAKING;
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING);
-            audioPlayerService.speak(reply);
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            speakWithMicMuted(reply);
 
         } catch (Exception e) {
             log.error("[VoiceService] Error during agent execution: {}", e.getMessage(), e);
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING);
-            audioPlayerService.speak("Sorry, I encountered an error executing that request.");
+            currentState = VoiceState.SPEAKING;
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            speakWithMicMuted("Sorry, I encountered an error executing that request.");
         }
 
-        // Enter follow-up window
-        log.info("[VoiceService] Entering 5-second follow-up window…");
-        currentState = VoiceState.FOLLOW_UP;
-        statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
+        // Enter follow-up window only if not interrupted/cancelled during playback
+        if (running.get() && currentState == VoiceState.SPEAKING) {
+            log.info("[VoiceService] Entering hands-free follow-up window ({} ms)…", followUpWindowMs);
+            currentState = VoiceState.FOLLOW_UP;
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
+        }
     }
 
     /**
@@ -424,7 +480,7 @@ public class AlwaysListeningVoiceService {
             recognizer.reset();
             audioPlayerService.playChime();
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING);
-            audioPlayerService.speak("I am awake and listening, Chief.");
+            speakWithMicMuted("I am awake and listening, Chief.");
             currentState = VoiceState.FOLLOW_UP;
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
         }
@@ -446,6 +502,9 @@ public class AlwaysListeningVoiceService {
                     || lower.contains("netra")
                     || lower.contains("nethra")
                     || lower.contains("nedra")
+                    || lower.contains("jarvis")
+                    || lower.contains("computer")
+                    || lower.contains("assistant")
                     || lower.contains("nature")
                     || lower.contains("natural")
                     || lower.contains("neutral")
@@ -475,9 +534,9 @@ public class AlwaysListeningVoiceService {
         if (isSleepCommand(clean)) {
             log.info("[VoiceService] Voice command: Sleep recognized ('{}'). Entering SLEEPING mode.", transcribedText);
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SLEEPING);
-            audioPlayerService.speak("Going to sleep. Say 'Hey Netra' or 'Wake up' when you need me.");
+            speakWithMicMuted("Going to sleep. Say 'Wake up' or 'Hey Jarvis' when you need me.");
             currentState = VoiceState.SLEEPING;
-            // Allow brief delay then fade to idle in sleeping mode
+            // Allow brief delay then return capsule to subtle standby
             Thread.ofVirtual().start(() -> {
                 try {
                     Thread.sleep(2000);
@@ -493,7 +552,7 @@ public class AlwaysListeningVoiceService {
         if (isShutdownCommand(clean)) {
             log.info("[VoiceService] Voice command: Shutdown recognized ('{}'). Stopping NETRA.", transcribedText);
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
-            audioPlayerService.speak("Shutting down NETRA. Goodbye, Chief.");
+            speakWithMicMuted("Shutting down NETRA. Goodbye, Chief.");
             running.set(false);
             Thread.ofVirtual().start(() -> {
                 try {
@@ -512,9 +571,29 @@ public class AlwaysListeningVoiceService {
         if (text == null)
             return "";
         String clean = text.toLowerCase().replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
-        clean = clean.replaceFirst("^(hey\\s+)?(netra|nethra)\\s+", "");
+        clean = clean.replaceFirst("^(hey\\s+)?(netra|nethra|jarvis|computer|assistant)\\s+", "");
         clean = clean.replaceFirst("^please\\s+", "");
         return clean.trim();
+    }
+
+    private boolean isGreetingCommand(String transcribedText) {
+        if (transcribedText == null) return false;
+        String raw = transcribedText.toLowerCase().replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+        return raw.equals("hey netra")
+                || raw.equals("netra")
+                || raw.equals("hi netra")
+                || raw.equals("hello netra")
+                || raw.equals("hey jarvis")
+                || raw.equals("jarvis")
+                || raw.equals("wake up")
+                || raw.equals("wake up netra")
+                || raw.equals("hey computer")
+                || raw.equals("computer")
+                || raw.equals("hey")
+                || raw.equals("hello")
+                || raw.equals("hi")
+                || raw.equals("are you there")
+                || raw.equals("you there");
     }
 
     private boolean isStopCommand(String clean) {
@@ -538,6 +617,9 @@ public class AlwaysListeningVoiceService {
                 || clean.contains("pause listening")
                 || clean.contains("take a break")
                 || clean.contains("stand down")
+                || clean.equals("goodbye")
+                || clean.equals("good bye")
+                || clean.equals("bye")
                 || clean.equals("mute");
     }
 
@@ -556,8 +638,12 @@ public class AlwaysListeningVoiceService {
 
     public void requestCancel() {
         log.info("[VoiceService] Manual cancel requested.");
+        pendingPreBuffer = null;
         audioPlayerService.stopSpeaking();
         audioPlayerService.playDismissChime();
+        if (recognizer != null) {
+            recognizer.reset();
+        }
         if (currentState != VoiceState.SLEEPING) {
             currentState = VoiceState.STANDBY;
         }
@@ -566,15 +652,29 @@ public class AlwaysListeningVoiceService {
 
     public void requestSleep() {
         log.info("[VoiceService] Manual sleep requested.");
+        pendingPreBuffer = null;
         audioPlayerService.stopSpeaking();
         currentState = VoiceState.SLEEPING;
         statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SLEEPING);
+        Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException ignored) {
+            }
+            if (currentState == VoiceState.SLEEPING) {
+                statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
+            }
+        });
     }
 
     public void requestWakeUp() {
         log.info("[VoiceService] Manual wake up requested.");
+        pendingPreBuffer = null;
+        if (recognizer != null) {
+            recognizer.reset();
+        }
         audioPlayerService.playChime();
-        currentState = VoiceState.STANDBY;
+        currentState = VoiceState.FOLLOW_UP;
         statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
     }
 
@@ -583,22 +683,58 @@ public class AlwaysListeningVoiceService {
     }
 
     /**
+     * Pauses microphone capture while TTS speaks through speakers to eliminate
+     * acoustic self-echo, then waits briefly for room acoustics to settle and flushes.
+     */
+    private void speakWithMicMuted(String text) {
+        if (audioLine != null) {
+            try {
+                audioLine.stop();
+                audioLine.flush();
+            } catch (Exception e) {
+                log.debug("[VoiceService] Could not pause audioLine before TTS: {}", e.getMessage());
+            }
+        }
+        try {
+            audioPlayerService.speak(text);
+        } finally {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (audioLine != null) {
+                try {
+                    audioLine.flush();
+                    audioLine.start();
+                } catch (Exception e) {
+                    log.debug("[VoiceService] Could not resume audioLine after TTS: {}", e.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
      * FOLLOW_UP mode:
-     * Keeps mic listening for 5 seconds. If speech is detected, jumps directly back
-     * to RECORDING.
-     * If 5 seconds pass with silence, returns to STANDBY mode.
+     * Keeps mic listening hands-free. Uses a rolling pre-buffer so the start of the
+     * user's next command is never clipped when transitioning into RECORDING.
      */
     private void handleFollowUp(byte[] byteBuffer) throws Exception {
         audioLine.flush();
+
         long followUpStart = System.currentTimeMillis();
         short[] shortBuffer = new short[byteBuffer.length / 2];
         long chunkDurationMs = (shortBuffer.length * 1000L) / 16000L;
-        int activeSpeechFrames = 0;
+        long speechMs = 0;
+        double followUpSpeechThreshold = Math.max(silenceThreshold, rollingAmbientRms * 1.45);
+
+        java.util.ArrayDeque<byte[]> preBufferQueue = new java.util.ArrayDeque<>(8);
 
         while (running.get() && currentState == VoiceState.FOLLOW_UP) {
             long elapsed = System.currentTimeMillis() - followUpStart;
             if (elapsed >= followUpWindowMs) {
-                log.info("[VoiceService] 5-second follow-up window expired without speech. Returning to standby.");
+                log.info("[VoiceService] Follow-up window ({} ms) expired without speech. Returning to standby.",
+                        followUpWindowMs);
                 recognizer.reset();
                 currentState = VoiceState.STANDBY;
                 statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
@@ -607,25 +743,34 @@ public class AlwaysListeningVoiceService {
 
             int bytesRead = audioLine.read(byteBuffer, 0, byteBuffer.length);
             if (bytesRead > 0) {
+                byte[] copy = new byte[bytesRead];
+                System.arraycopy(byteBuffer, 0, copy, 0, bytesRead);
+                if (preBufferQueue.size() >= 6) {
+                    preBufferQueue.pollFirst();
+                }
+                preBufferQueue.addLast(copy);
+
                 ByteBuffer.wrap(byteBuffer, 0, bytesRead).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         .get(shortBuffer, 0, bytesRead / 2);
                 double rms = calculateRms(shortBuffer, bytesRead / 2);
 
-                if (rms > silenceThreshold) {
-                    activeSpeechFrames++;
-                    if (activeSpeechFrames * chunkDurationMs >= 150) {
-                        log.info(
-                                "[VoiceService] Follow-up speech detected! Continuing conversation without wake-word.");
+                if (rms > followUpSpeechThreshold) {
+                    speechMs += chunkDurationMs;
+                    if (speechMs >= 190) {
+                        log.info("[VoiceService] Follow-up speech detected! Continuing hands-free conversation.");
+                        ByteArrayOutputStream preBaos = new ByteArrayOutputStream();
+                        for (byte[] chunk : preBufferQueue) {
+                            preBaos.writeBytes(chunk);
+                        }
+                        pendingPreBuffer = preBaos.toByteArray();
                         currentState = VoiceState.RECORDING;
                         statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
                         return;
                     }
                 } else {
-                    activeSpeechFrames = Math.max(0, activeSpeechFrames - 1);
+                    speechMs = Math.max(0, speechMs - chunkDurationMs);
                 }
             }
-
-            Thread.sleep(10);
         }
     }
 

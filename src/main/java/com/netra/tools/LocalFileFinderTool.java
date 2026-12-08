@@ -43,11 +43,14 @@ public class LocalFileFinderTool {
     @Tool("Searches the user's home directory for files or folders matching a keyword. "
             + "Use this when the user asks to 'find', 'locate', or 'where is' a specific file.")
     public String findFile(@P("The file name, extension, or keyword to search for") String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return "Please specify a file name or keyword to search for.";
+        }
         Path homeDir = Path.of(System.getProperty("user.home"));
         log.info("[LocalFileFinderTool] Searching '{}' in {} (depth ≤ {})", keyword, homeDir, MAX_DEPTH);
 
         List<String> matches = new ArrayList<>();
-        String lowerKeyword = keyword.toLowerCase();
+        String lowerKeyword = keyword.trim().toLowerCase();
 
         try {
             Files.walkFileTree(homeDir, EnumSet.noneOf(FileVisitOption.class), MAX_DEPTH, new SimpleFileVisitor<Path>() {

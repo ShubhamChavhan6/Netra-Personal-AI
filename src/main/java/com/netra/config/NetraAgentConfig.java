@@ -6,12 +6,14 @@ import com.netra.tools.LocalFileFinderTool;
 import com.netra.tools.ScreenVisionTool;
 import com.netra.tools.SystemTools;
 import com.netra.tools.WebSearchTool;
-import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import dev.langchain4j.memory.ChatMemory;
+import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.googleai.GoogleAiGeminiChatModel;
 import dev.langchain4j.service.AiServices;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 
 /**
  * Central NETRA agent configuration.
@@ -31,6 +33,9 @@ public class NetraAgentConfig {
     @Value("${netra.gemini.model-name:gemini-3.5-flash-lite}")
     private String modelName;
 
+    @Value("${netra.gemini.fallback-model-name:gemini-flash-latest}")
+    private String fallbackModelName;
+
     @Value("${netra.memory.window-size:15}")
     private int memoryWindowSize;
 
@@ -40,7 +45,7 @@ public class NetraAgentConfig {
     // ── Tool Beans ────────────────────────────────────────────────────────────
 
     @Bean
-    public ScreenVisionTool screenVisionTool(GoogleAiGeminiChatModel chatModel) {
+    public ScreenVisionTool screenVisionTool(ChatLanguageModel chatModel) {
         return new ScreenVisionTool(chatModel);
     }
 
@@ -67,26 +72,36 @@ public class NetraAgentConfig {
     // ── LLM & Memory Beans ───────────────────────────────────────────────────
 
     @Bean
-    public GoogleAiGeminiChatModel geminiChatModel() {
-        return GoogleAiGeminiChatModel.builder()
+    @Primary
+    public ChatLanguageModel geminiChatModel() {
+        GoogleAiGeminiChatModel primary = GoogleAiGeminiChatModel.builder()
                 .apiKey(geminiApiKey)
                 .modelName(modelName)
                 .timeout(java.time.Duration.ofSeconds(60))
-                .maxRetries(3)
+                .maxRetries(2)
                 .build();
+
+        GoogleAiGeminiChatModel fallback = GoogleAiGeminiChatModel.builder()
+                .apiKey(geminiApiKey)
+                .modelName(fallbackModelName)
+                .timeout(java.time.Duration.ofSeconds(60))
+                .maxRetries(2)
+                .build();
+
+        return new ResilientGeminiChatModel(primary, fallback, modelName, fallbackModelName);
     }
 
     @Bean
-    public MessageWindowChatMemory chatMemory() {
-        return MessageWindowChatMemory.withMaxMessages(memoryWindowSize);
+    public ChatMemory chatMemory() {
+        return new TurnSafeChatMemory(memoryWindowSize);
     }
 
     // ── Agent Assembly ───────────────────────────────────────────────────────
 
     @Bean
     public NetraAssistant netraAssistant(
-            GoogleAiGeminiChatModel chatModel,
-            MessageWindowChatMemory memory,
+            ChatLanguageModel chatModel,
+            ChatMemory memory,
             ScreenVisionTool screenVisionTool,
             WebSearchTool webSearchTool,
             LocalFileFinderTool localFileFinderTool,

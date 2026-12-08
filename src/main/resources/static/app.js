@@ -111,7 +111,7 @@ sidebarToggle.addEventListener('click', () => {
 });
 
 // ── Clear Chat ─────────────────────────────────────────────────────────────
-btnClear.addEventListener('click', () => {
+btnClear.addEventListener('click', async () => {
     // Remove all messages except the welcome card (re-insert it)
     messagesContainer.innerHTML = '';
     const newWelcome = welcomeCard.cloneNode(true);
@@ -122,6 +122,9 @@ btnClear.addEventListener('click', () => {
         chip.removeAttribute('onclick');
     });
     messagesContainer.appendChild(newWelcome);
+    try {
+        await fetch('/api/chat/clear', { method: 'POST' });
+    } catch (ignored) {}
 });
 
 // ── Message Rendering ──────────────────────────────────────────────────────

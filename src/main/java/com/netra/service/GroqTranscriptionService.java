@@ -102,6 +102,12 @@ public class GroqTranscriptionService {
                 JsonNode root = objectMapper.readTree(response.body());
                 String transcription = root.path("text").asText("").trim();
                 log.info("[GroqSTT] Transcription result: \"{}\"", transcription);
+
+                if (isHallucination(transcription, pcmBytes.length)) {
+                    log.warn("[GroqSTT] Discarded hallucinated or unusable transcription: \"{}\"", transcription);
+                    return "";
+                }
+
                 return transcription;
             } else {
                 log.error("[GroqSTT] Groq Whisper API returned HTTP {}: {}", response.statusCode(), response.body());
@@ -112,6 +118,52 @@ public class GroqTranscriptionService {
             log.error("[GroqSTT] Transcription error: {}", e.getMessage(), e);
             return "";
         }
+    }
+
+    private boolean isHallucination(String text, int pcmLength) {
+        if (text == null || text.isBlank()) return true;
+        String cleaned = text.trim();
+        String lower = cleaned.toLowerCase().replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+        if (lower.isEmpty()) return true;
+
+        // Common Whisper hallucinations on low energy / silence / prompt bleed
+        if (lower.equals("c est parti")
+                || lower.equals("merci")
+                || lower.equals("merci d avoir regarde cette video")
+                || lower.equals("merci d avoir regarde")
+                || lower.equals("sous titres realises par")
+                || lower.equals("sous titres realises para")
+                || lower.equals("thank you for watching")
+                || lower.equals("thanks for watching")
+                || lower.equals("please subscribe")
+                || lower.equals("subscribe")
+                || lower.equals("amara org")
+                || lower.equals("the end")
+                || lower.equals("bye")
+                || lower.equals("netra c est parti")
+                || lower.equals("terminal files and files")
+                || lower.equals("hey netra open chrome search the web launch spotify play youtube")) {
+            return true;
+        }
+
+        if (lower.contains("merci d avoir") || lower.contains("sous titres") || lower.contains("amara org")
+                || lower.contains("thank you for watching") || lower.contains("please subscribe")) {
+            return true;
+        }
+
+        // Reject obvious non-English outputs when English is expected
+        int letters = 0;
+        int nonAscii = 0;
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (Character.isLetter(c)) letters++;
+            if (c > 127) nonAscii++;
+        }
+        if (letters > 0 && nonAscii > Math.max(2, letters / 3)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -130,6 +182,11 @@ public class GroqTranscriptionService {
         baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
         baos.write(("Content-Disposition: form-data; name=\"language\"" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
         baos.write(("en" + lineBreak).getBytes(StandardCharsets.UTF_8));
+
+        // Field: prompt (guides Whisper towards correct vocabulary recognition)
+        baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
+        baos.write(("Content-Disposition: form-data; name=\"prompt\"" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
+        baos.write(("Hey Netra, open Chrome, search the web, launch Spotify, play YouTube." + lineBreak).getBytes(StandardCharsets.UTF_8));
 
         // Field: temperature (0.0 for deterministic transcription)
         baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));

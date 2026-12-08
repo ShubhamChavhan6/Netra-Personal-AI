@@ -9,7 +9,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import com.netra.service.AlwaysListeningVoiceService;
+import com.netra.service.NetraConversationService;
 import com.netra.ui.FloatingStatusCapsule;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.Map;
 
 /**
@@ -33,11 +35,22 @@ public class AgentController {
     private final NetraAssistant netraAssistant;
     private final AlwaysListeningVoiceService voiceService;
     private final FloatingStatusCapsule statusCapsule;
+    private final NetraConversationService conversationService;
 
     public AgentController(NetraAssistant netraAssistant, AlwaysListeningVoiceService voiceService, FloatingStatusCapsule statusCapsule) {
+        this(netraAssistant, voiceService, statusCapsule, new NetraConversationService(netraAssistant, null));
+    }
+
+    @Autowired
+    public AgentController(
+            NetraAssistant netraAssistant,
+            AlwaysListeningVoiceService voiceService,
+            FloatingStatusCapsule statusCapsule,
+            NetraConversationService conversationService) {
         this.netraAssistant = netraAssistant;
         this.voiceService = voiceService;
         this.statusCapsule = statusCapsule;
+        this.conversationService = conversationService;
     }
 
     // ── Request / Response Records ────────────────────────────────────────────
@@ -76,10 +89,14 @@ public class AgentController {
         }
 
         log.info("[AgentController] Received message: \"{}\"", request.message());
-        statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING);
+        if (statusCapsule != null) {
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING);
+        }
 
         try {
-            String reply = netraAssistant.chat(request.message());
+            String reply = conversationService != null
+                    ? conversationService.ask(request.message())
+                    : netraAssistant.chat(request.message());
             log.info("[AgentController] Reply generated ({} chars).", reply.length());
             return ResponseEntity.ok(new ChatResponse(reply, "ok"));
 
@@ -92,8 +109,23 @@ public class AgentController {
                         "error"
                     ));
         } finally {
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
+            if (statusCapsule != null && (voiceService == null
+                    || "STANDBY".equals(voiceService.getCurrentState())
+                    || "SLEEPING".equals(voiceService.getCurrentState()))) {
+                statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
+            }
         }
+    }
+
+    /**
+     * Clears the shared conversation memory.
+     */
+    @PostMapping("/chat/clear")
+    public ResponseEntity<Map<String, String>> clearChat() {
+        if (conversationService != null) {
+            conversationService.clearHistory();
+        }
+        return ResponseEntity.ok(Map.of("status", "cleared"));
     }
 
     /**

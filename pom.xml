@@ -70,7 +70,12 @@
             <version>0.3.45</version>
         </dependency>
 
-        <!-- ── JNA Platform (Windows Global Hotkey Support) ── -->
+        <!-- ── JNA Platform (Windows Global Hotkey & Window Support) ── -->
+        <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+            <version>5.13.0</version>
+        </dependency>
         <dependency>
             <groupId>net.java.dev.jna</groupId>
             <artifactId>jna-platform</artifactId>
@@ -91,6 +96,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
+                    <jvmArguments>-Dsun.java2d.d3d=false -Dsun.java2d.noddraw=true</jvmArguments>
                     <excludes>
                         <exclude>
                             <groupId>org.projectlombok</groupId>
