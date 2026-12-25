@@ -36,10 +36,6 @@ public class WebSearchTool {
     private final ObjectMapper objectMapper;
     private final String tavilyApiKey;
 
-    public WebSearchTool() {
-        this("");
-    }
-
     public WebSearchTool(String tavilyApiKey) {
         this.tavilyApiKey = tavilyApiKey == null ? "" : tavilyApiKey.trim();
         this.objectMapper = new ObjectMapper();

@@ -1,50 +1,59 @@
-import 'package:flutter/material.dart';
+﻿import 'package:material_ui/material_ui.dart';
+
 import '../../core/constants.dart';
 import '../../core/state/netra_state.dart';
 
 class ChatBubblesView extends StatelessWidget {
   final List<ChatMessage> messages;
   final ScrollController scrollController;
+  final String emptyHint;
 
   const ChatBubblesView({
     super.key,
     required this.messages,
     required this.scrollController,
+    this.emptyHint = 'Tap the orb or type a message to begin',
   });
 
   @override
   Widget build(BuildContext context) {
     if (messages.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.fingerprint_rounded,
-              size: 48,
-              color: Colors.white.withOpacity(0.2),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'NETRA Assistant Ready',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-                color: Colors.white.withOpacity(0.5),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.fingerprint_rounded,
+                size: 48,
+                color: Colors.white.withValues(alpha: 0.2),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Tap the orb or speak "Hey Netra" to begin',
-              style: TextStyle(
-                fontSize: 13,
-                color: Colors.white.withOpacity(0.3),
+              const SizedBox(height: 12),
+              Text(
+                'NETRA Assistant Ready',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white.withValues(alpha: 0.55),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                emptyHint,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Colors.white.withValues(alpha: 0.34),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
+
+    final maxWidth = MediaQuery.of(context).size.width * 0.78;
 
     return ListView.builder(
       controller: scrollController,
@@ -56,13 +65,11 @@ class ChatBubblesView extends StatelessWidget {
           alignment: msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
           child: Container(
             margin: const EdgeInsets.symmetric(vertical: 6),
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.78,
-            ),
+            constraints: BoxConstraints(maxWidth: maxWidth),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
               color: msg.isUser
-                  ? NetraConstants.accentIndigo.withOpacity(0.85)
+                  ? NetraConstants.accentIndigo.withValues(alpha: 0.85)
                   : NetraConstants.surfaceCard,
               borderRadius: BorderRadius.only(
                 topLeft: const Radius.circular(16),
@@ -76,13 +83,6 @@ class ChatBubblesView extends StatelessWidget {
                     : NetraConstants.surfaceCardBorder,
                 width: 1,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.25),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,7 +96,7 @@ class ChatBubblesView extends StatelessWidget {
                           : Icons.auto_awesome_rounded,
                       size: 14,
                       color: msg.isUser
-                          ? Colors.white.withOpacity(0.8)
+                          ? Colors.white.withValues(alpha: 0.8)
                           : NetraConstants.accentCyan,
                     ),
                     const SizedBox(width: 6),
@@ -106,7 +106,7 @@ class ChatBubblesView extends StatelessWidget {
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: msg.isUser
-                            ? Colors.white.withOpacity(0.8)
+                            ? Colors.white.withValues(alpha: 0.8)
                             : NetraConstants.accentCyan,
                         letterSpacing: 0.5,
                       ),
@@ -114,7 +114,7 @@ class ChatBubblesView extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text(
+                SelectableText(
                   msg.text,
                   style: const TextStyle(
                     fontSize: 14,
@@ -130,3 +130,4 @@ class ChatBubblesView extends StatelessWidget {
     );
   }
 }
+

@@ -45,6 +45,8 @@ public class NetraConversationService {
 
     private boolean isTurnCorruptionError(Throwable e) {
         String msg = e.getMessage();
-        return msg != null && (msg.contains("function call turn") || msg.contains("INVALID_ARGUMENT"));
+        return msg != null
+                && !msg.toLowerCase().contains("api key")
+                && (msg.contains("function call turn") || msg.contains("INVALID_ARGUMENT"));
     }
 }

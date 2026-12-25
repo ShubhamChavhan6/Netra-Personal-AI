@@ -59,23 +59,10 @@ public class ScreenVisionTool {
     public String captureAndAnalyzeScreen() {
         log.info("[ScreenVisionTool] Capturing screen — zero disk writes.");
         try {
-            // ── Step 1: Capture display into RAM ────────────────────────────
-            Rectangle screenBounds = new Rectangle(Toolkit.getDefaultToolkit().getScreenSize());
-            Robot robot = new Robot();
-            BufferedImage screenshot = robot.createScreenCapture(screenBounds);
-
-            // If Java Robot capture returned black (D3D or DPI issue), fall back to native Win32 GDI BitBlt
-            if (isBlackImage(screenshot)) {
-                log.info("[ScreenVisionTool] Robot capture was black. Falling back to native Win32 BitBlt capture…");
-                BufferedImage gdiShot = captureViaWin32BitBlt();
-                if (gdiShot != null && !isBlackImage(gdiShot)) {
-                    screenshot = gdiShot;
-                }
-            }
-
+            BufferedImage screenshot = captureScreenImage();
             if (isBlackImage(screenshot)) {
                 log.warn("[ScreenVisionTool] Screen capture produced a solid-black frame (isolated desktop session?).");
-                return "ERROR: Screen capture returned a blank frame because NETRA does not currently have access to your live Windows desktop session. Please launch NETRA directly by double-clicking run.bat on your computer so it can see your active screen.";
+                return "Error: Screen capture returned a blank frame because NETRA does not currently have access to your live Windows desktop session. Please launch NETRA directly by double-clicking run.bat on your computer.";
             }
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -84,13 +71,11 @@ public class ScreenVisionTool {
             String base64 = Base64.getEncoder().encodeToString(imageBytes);
             log.info("[ScreenVisionTool] Captured {} bytes. Sending to Gemini Vision…", imageBytes.length);
 
-            // ── Step 2: Build multimodal message (inline base64 JPEG) ───────
             UserMessage visionMessage = UserMessage.from(
                 ImageContent.from(base64, "image/jpeg"),
                 TextContent.from(VISION_PROMPT)
             );
 
-            // ── Step 3: Direct Gemini Vision inference ───────────────────────
             String analysis = visionModel.generate(List.of(visionMessage)).content().text();
             log.info("[ScreenVisionTool] Vision analysis complete ({} chars).", analysis.length());
 
@@ -98,14 +83,33 @@ public class ScreenVisionTool {
 
         } catch (AWTException e) {
             log.error("[ScreenVisionTool] Robot init failed (headless env?): {}", e.getMessage());
-            return "ERROR: Cannot capture screen — the system may be headless. Details: " + e.getMessage();
+            return "Error: Cannot capture screen — the system may be headless. Details: " + e.getMessage();
         } catch (Exception e) {
             log.error("[ScreenVisionTool] Capture/analysis failed.", e);
-            return "ERROR: Screen vision failed — " + e.getMessage();
+            return "Error: Screen vision failed — " + e.getMessage();
         }
     }
 
-    private BufferedImage captureViaWin32BitBlt() {
+    /**
+     * Captures the primary display using {@link Robot}, falling back to native
+     * Win32 BitBlt if Robot returns a blank frame.
+     */
+    public static BufferedImage captureScreenImage() throws AWTException {
+        Rectangle screenBounds = new Rectangle(Toolkit.getDefaultToolkit().getScreenSize());
+        Robot robot = new Robot();
+        BufferedImage screenshot = robot.createScreenCapture(screenBounds);
+
+        if (isBlackImage(screenshot)) {
+            log.info("[ScreenVisionTool] Robot capture was black. Falling back to native Win32 BitBlt capture…");
+            BufferedImage gdiShot = captureViaWin32BitBlt();
+            if (gdiShot != null && !isBlackImage(gdiShot)) {
+                screenshot = gdiShot;
+            }
+        }
+        return screenshot;
+    }
+
+    private static BufferedImage captureViaWin32BitBlt() {
         WinDef.HDC hdcScreen = null;
         WinDef.HDC hdcMem = null;
         WinDef.HBITMAP hBitmap = null;
@@ -132,7 +136,7 @@ public class ScreenVisionTool {
 
             WinGDI.BITMAPINFO bmi = new WinGDI.BITMAPINFO();
             bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h; // top-down DIB
+            bmi.bmiHeader.biHeight = -h;
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = WinGDI.BI_RGB;
@@ -162,7 +166,7 @@ public class ScreenVisionTool {
         }
     }
 
-    private boolean isBlackImage(BufferedImage img) {
+    public static boolean isBlackImage(BufferedImage img) {
         if (img == null) return true;
         int w = img.getWidth();
         int h = img.getHeight();

@@ -20,31 +20,30 @@ const HEALTH_URL = `${API_BASE}/api/health`;
 
 // ── DOM References ─────────────────────────────────────────────────────────
 const messagesContainer = document.getElementById('messagesContainer');
-const messageInput      = document.getElementById('messageInput');
-const sendBtn           = document.getElementById('sendBtn');
-const micBtn            = document.getElementById('micBtn');
-const micLabel          = document.getElementById('micLabel');
-const micIcon           = document.getElementById('micIcon');
-const voiceStatus       = document.getElementById('voiceStatus');
-const statusDot         = document.getElementById('statusDot');
-const statusText        = document.getElementById('statusText');
-const sidebarStatus     = document.getElementById('sidebarStatus');
-const headerSubtitle    = document.getElementById('headerSubtitle');
-const thinkingOverlay   = document.getElementById('thinkingOverlay');
-const btnClear          = document.getElementById('btnClear');
-const btnVoiceStop      = document.getElementById('btnVoiceStop');
-const btnVoiceSleep     = document.getElementById('btnVoiceSleep');
-const btnVoiceWake      = document.getElementById('btnVoiceWake');
-const sidebar           = document.getElementById('sidebar');
-const sidebarToggle     = document.getElementById('sidebarToggle');
-const welcomeCard       = document.getElementById('welcomeCard');
-const statusCapsule     = document.getElementById('statusCapsule');
-const capsuleStateText  = document.getElementById('capsuleStateText');
+const messageInput = document.getElementById('messageInput');
+const sendBtn = document.getElementById('sendBtn');
+const micBtn = document.getElementById('micBtn');
+const micLabel = document.getElementById('micLabel');
+const voiceStatus = document.getElementById('voiceStatus');
+const statusDot = document.getElementById('statusDot');
+const statusText = document.getElementById('statusText');
+const sidebarStatus = document.getElementById('sidebarStatus');
+const headerSubtitle = document.getElementById('headerSubtitle');
+const thinkingOverlay = document.getElementById('thinkingOverlay');
+const btnClear = document.getElementById('btnClear');
+const btnVoiceStop = document.getElementById('btnVoiceStop');
+const btnVoiceSleep = document.getElementById('btnVoiceSleep');
+const btnVoiceWake = document.getElementById('btnVoiceWake');
+const sidebar = document.getElementById('sidebar');
+const sidebarToggle = document.getElementById('sidebarToggle');
+const welcomeCard = document.getElementById('welcomeCard');
+const statusCapsule = document.getElementById('statusCapsule');
+const capsuleStateText = document.getElementById('capsuleStateText');
 
 // ── State ──────────────────────────────────────────────────────────────────
-let isWaiting    = false;   // True while a request is in-flight
-let isListening  = false;   // True while Web Speech API is recording
-let recognition  = null;    // SpeechRecognition instance
+let isWaiting = false;   // True while a request is in-flight
+let isListening = false;   // True while Web Speech API is recording
+let recognition = null;    // SpeechRecognition instance
 let isSidebarOpen = true;
 
 // ── Status Capsule Controller ──────────────────────────────────────────────
@@ -124,7 +123,7 @@ btnClear.addEventListener('click', async () => {
     messagesContainer.appendChild(newWelcome);
     try {
         await fetch('/api/chat/clear', { method: 'POST' });
-    } catch (ignored) {}
+    } catch (ignored) { }
 });
 
 // ── Message Rendering ──────────────────────────────────────────────────────
@@ -260,7 +259,7 @@ async function sendMessage() {
     sendBtn.disabled = true;
 
     addMessage('user', text);
-    const typingEl = addTypingIndicator();
+    addTypingIndicator();
     thinkingOverlay.classList.add('visible');
     setCapsuleState('thinking', 'Thinking...');
 
@@ -435,7 +434,7 @@ async function syncVoiceStatus() {
                 }
             }
         }
-    } catch (ignored) {}
+    } catch (ignored) { }
 }
 
 // ── Voice Control Buttons ──────────────────────────────────────────────────

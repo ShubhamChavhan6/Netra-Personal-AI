@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="netra_background">#0D0F14</color>
+    <color name="netra_cyan">#00E5FF</color>
+    <color name="netra_indigo">#7C4DFF</color>
+    <color name="netra_white">#FFFFFF</color>
+</resources>

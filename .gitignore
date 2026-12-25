@@ -1,2 +1,21 @@
 target/
 .env
+
+# Flutter / Android build artifacts
+netra_flutter/build/
+netra_flutter/.dart_tool/
+netra_flutter/.flutter-plugins
+netra_flutter/.flutter-plugins-dependencies
+netra_flutter/android/.gradle/
+netra_flutter/android/local.properties
+netra_flutter/android/app/debug/
+netra_flutter/android/app/profile/
+netra_flutter/android/app/release/
+**/*.iml
+
+# Release signing secrets — never commit these
+netra_flutter/android/key.properties
+netra_flutter/android/*.jks
+netra_flutter/android/*.keystore
+*.jks
+*.keystore

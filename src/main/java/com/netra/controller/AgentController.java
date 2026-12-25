@@ -9,9 +9,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import com.netra.service.AlwaysListeningVoiceService;
+import com.netra.service.GroqTranscriptionService;
 import com.netra.service.NetraConversationService;
 import com.netra.ui.FloatingStatusCapsule;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.multipart.MultipartFile;
 import java.util.Map;
 
 /**
@@ -36,9 +39,17 @@ public class AgentController {
     private final AlwaysListeningVoiceService voiceService;
     private final FloatingStatusCapsule statusCapsule;
     private final NetraConversationService conversationService;
+    private final GroqTranscriptionService transcriptionService;
 
-    public AgentController(NetraAssistant netraAssistant, AlwaysListeningVoiceService voiceService, FloatingStatusCapsule statusCapsule) {
-        this(netraAssistant, voiceService, statusCapsule, new NetraConversationService(netraAssistant, null));
+    @Value("${netra.gemini.api-key:}")
+    private String geminiApiKey = "";
+
+    public AgentController(
+            NetraAssistant netraAssistant,
+            AlwaysListeningVoiceService voiceService,
+            FloatingStatusCapsule statusCapsule,
+            NetraConversationService conversationService) {
+        this(netraAssistant, voiceService, statusCapsule, conversationService, null);
     }
 
     @Autowired
@@ -46,11 +57,13 @@ public class AgentController {
             NetraAssistant netraAssistant,
             AlwaysListeningVoiceService voiceService,
             FloatingStatusCapsule statusCapsule,
-            NetraConversationService conversationService) {
+            NetraConversationService conversationService,
+            GroqTranscriptionService transcriptionService) {
         this.netraAssistant = netraAssistant;
         this.voiceService = voiceService;
         this.statusCapsule = statusCapsule;
         this.conversationService = conversationService;
+        this.transcriptionService = transcriptionService;
     }
 
     // ── Request / Response Records ────────────────────────────────────────────
@@ -67,7 +80,9 @@ public class AgentController {
     public record HealthResponse(
             @JsonProperty("status") String status,
             @JsonProperty("agent") String agent,
-            @JsonProperty("version") String version
+            @JsonProperty("version") String version,
+            @JsonProperty("aiConfigured") boolean aiConfigured,
+            @JsonProperty("sttConfigured") boolean sttConfigured
     ) {}
 
     // ── Endpoints ─────────────────────────────────────────────────────────────
@@ -118,6 +133,34 @@ public class AgentController {
     }
 
     /**
+     * Transcribes an audio clip uploaded by the mobile app through the server's
+     * configured Groq Whisper key. Keeps API keys off the phone.
+     */
+    @PostMapping(value = "/transcribe", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Map<String, String>> transcribe(@RequestParam("file") MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Please record some audio first."));
+        }
+        if (transcriptionService == null || !transcriptionService.isConfigured()) {
+            return ResponseEntity.status(503)
+                    .body(Map.of("error", "Speech-to-text is not configured on the server. Set GROQ_API_KEY."));
+        }
+        try {
+            String text = transcriptionService.transcribeAudioFile(
+                    file.getBytes(), file.getOriginalFilename(), file.getContentType());
+            if (text == null || text.isBlank()) {
+                return ResponseEntity.status(422)
+                        .body(Map.of("error", "Could not understand the audio. Please try again."));
+            }
+            return ResponseEntity.ok(Map.of("text", text));
+        } catch (Exception e) {
+            log.error("[AgentController] Transcription error: {}", e.getMessage(), e);
+            return ResponseEntity.internalServerError()
+                    .body(Map.of("error", "Transcription failed: " + e.getMessage()));
+        }
+    }
+
+    /**
      * Clears the shared conversation memory.
      */
     @PostMapping("/chat/clear")
@@ -134,8 +177,10 @@ public class AgentController {
      */
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<HealthResponse> health() {
+        boolean aiReady = geminiApiKey != null && !geminiApiKey.trim().isEmpty();
+        boolean sttReady = transcriptionService != null && transcriptionService.isConfigured();
         return ResponseEntity.ok(
-                new HealthResponse("online", "NETRA", "1.0.0")
+                new HealthResponse("online", "NETRA", "1.0.0", aiReady, sttReady)
         );
     }
 

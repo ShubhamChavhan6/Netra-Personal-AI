@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 enum AssistantMode {
@@ -35,13 +34,14 @@ class ChatMessage {
   }) : timestamp = timestamp ?? DateTime.now();
 }
 
+const Object _unset = Object();
+
 class NetraState {
   final AssistantMode mode;
   final List<ChatMessage> messages;
   final String currentTranscript;
   final String? lastError;
   final bool isConnected;
-  final double audioAmplitude; // 0.0 to 1.0 for audio wave / orb pulse
 
   const NetraState({
     this.mode = AssistantMode.idle,
@@ -49,44 +49,42 @@ class NetraState {
     this.currentTranscript = '',
     this.lastError,
     this.isConnected = false,
-    this.audioAmplitude = 0.0,
   });
 
   NetraState copyWith({
     AssistantMode? mode,
     List<ChatMessage>? messages,
     String? currentTranscript,
-    String? lastError,
+    Object? lastError = _unset,
     bool? isConnected,
-    double? audioAmplitude,
   }) {
     return NetraState(
       mode: mode ?? this.mode,
       messages: messages ?? this.messages,
       currentTranscript: currentTranscript ?? this.currentTranscript,
-      lastError: lastError,
+      lastError:
+          identical(lastError, _unset) ? this.lastError : lastError as String?,
       isConnected: isConnected ?? this.isConnected,
-      audioAmplitude: audioAmplitude ?? this.audioAmplitude,
     );
   }
 }
 
-class NetraStateNotifier extends StateNotifier<NetraState> {
-  NetraStateNotifier() : super(const NetraState());
+class NetraStateNotifier extends Notifier<NetraState> {
+  @override
+  NetraState build() => const NetraState();
 
   void setMode(AssistantMode mode) {
+    if (state.mode == mode) return;
     state = state.copyWith(mode: mode);
   }
 
   void setConnected(bool connected) {
+    if (state.isConnected == connected) return;
     state = state.copyWith(isConnected: connected);
   }
 
-  void setAudioAmplitude(double amp) {
-    state = state.copyWith(audioAmplitude: amp.clamp(0.0, 1.0));
-  }
-
   void setCurrentTranscript(String transcript) {
+    if (state.currentTranscript == transcript) return;
     state = state.copyWith(currentTranscript: transcript);
   }
 
@@ -96,16 +94,36 @@ class NetraStateNotifier extends StateNotifier<NetraState> {
     state = state.copyWith(messages: updated, currentTranscript: '');
   }
 
+  void clearMessages() {
+    state = state.copyWith(messages: const [], currentTranscript: '');
+  }
+
   void setError(String? error) {
     state = state.copyWith(lastError: error, mode: AssistantMode.idle);
   }
 
   void clearError() {
+    if (state.lastError == null) return;
     state = state.copyWith(lastError: null);
   }
 }
 
 final netraStateProvider =
-    StateNotifierProvider<NetraStateNotifier, NetraState>((ref) {
-  return NetraStateNotifier();
-});
+    NotifierProvider<NetraStateNotifier, NetraState>(NetraStateNotifier.new);
+
+/// High-frequency microphone amplitude kept separate so 10Hz amplitude updates
+/// only rebuild the glowing orb instead of the whole screen.
+class AudioAmplitudeNotifier extends Notifier<double> {
+  @override
+  double build() => 0.0;
+
+  void setAmplitude(double value) {
+    final clamped = value.clamp(0.0, 1.0).toDouble();
+    if ((state - clamped).abs() < 0.01) return;
+    state = clamped;
+  }
+}
+
+final audioAmplitudeProvider =
+    NotifierProvider<AudioAmplitudeNotifier, double>(
+        AudioAmplitudeNotifier.new);

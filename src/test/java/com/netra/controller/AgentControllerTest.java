@@ -1,12 +1,14 @@
 package com.netra.controller;
 
 import com.netra.config.TurnSafeChatMemory;
+import com.netra.service.GroqTranscriptionService;
 import com.netra.service.NetraAssistant;
 import com.netra.service.NetraConversationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockMultipartFile;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -60,6 +62,24 @@ class AgentControllerTest {
         assertEquals(HttpStatus.OK, clearRes.getStatusCode());
         assertEquals("cleared", clearRes.getBody().get("status"));
         assertTrue(memory.messages().isEmpty());
+    }
+
+    @Test
+    void testTranscribeEndpointReturnsServiceUnavailableWithoutGroqKey() {
+        GroqTranscriptionService unconfigured = new GroqTranscriptionService("", "whisper-large-v3");
+        AgentController withStt = new AgentController(
+                msg -> "ok", null, null, new NetraConversationService(msg -> "ok", memory), unconfigured);
+        MockMultipartFile emptyAudio = new MockMultipartFile(
+                "file", "clip.wav", "audio/wav", new byte[0]);
+        ResponseEntity<Map<String, String>> emptyRes = withStt.transcribe(emptyAudio);
+        assertEquals(HttpStatus.BAD_REQUEST, emptyRes.getStatusCode());
+
+        MockMultipartFile audio = new MockMultipartFile(
+                "file", "clip.wav", "audio/wav", new byte[1024]);
+        ResponseEntity<Map<String, String>> res = withStt.transcribe(audio);
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, res.getStatusCode());
+        assertNotNull(res.getBody());
+        assertTrue(res.getBody().get("error").contains("not configured"));
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.netra.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,13 +46,22 @@ public class GroqTranscriptionService {
         this.objectMapper = new ObjectMapper();
     }
 
-    /** Lazy-initializes HttpClient on first actual transcription request. */
+    @PostConstruct
+    public void warmUpClient() {
+        if (!isConfigured()) {
+            return;
+        }
+        Thread.ofVirtual()
+                .name("netra-groq-warmup")
+                .start(this::httpClient);
+    }
+
+    /** Lazy-initializes HttpClient with HTTP/2 support for low-latency multiplexed requests. */
     private HttpClient httpClient() {
         if (httpClient == null) {
             synchronized (this) {
                 if (httpClient == null) {
                     httpClient = HttpClient.newBuilder()
-                            .version(HttpClient.Version.HTTP_1_1)
                             .connectTimeout(Duration.ofSeconds(15))
                             .build();
                 }
@@ -83,44 +93,86 @@ public class GroqTranscriptionService {
 
         try {
             byte[] wavBytes = pcmToWav(pcmBytes, 16000, (short) 1, (short) 16);
-            log.info("[GroqSTT] Sending {} KB WAV audio to Groq Whisper ({})…", wavBytes.length / 1024, modelName);
-
-            String boundary = "----NetraBoundary" + UUID.randomUUID().toString().replace("-", "");
-            byte[] multipartBody = buildMultipartFormData(boundary, wavBytes, modelName);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(GROQ_WHISPER_URL))
-                    .header("Authorization", "Bearer " + groqApiKey)
-                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                    .timeout(Duration.ofSeconds(20))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(multipartBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient().send(request, HttpResponse.BodyHandlers.ofString());
-
-            if (response.statusCode() == 200) {
-                JsonNode root = objectMapper.readTree(response.body());
-                String transcription = root.path("text").asText("").trim();
-                log.info("[GroqSTT] Transcription result: \"{}\"", transcription);
-
-                if (isHallucination(transcription, pcmBytes.length)) {
-                    log.warn("[GroqSTT] Discarded hallucinated or unusable transcription: \"{}\"", transcription);
-                    return "";
-                }
-
-                return transcription;
-            } else {
-                log.error("[GroqSTT] Groq Whisper API returned HTTP {}: {}", response.statusCode(), response.body());
-                return "";
-            }
-
+            return sendToGroq(wavBytes, "audio.wav", "audio/wav");
         } catch (Exception e) {
             log.error("[GroqSTT] Transcription error: {}", e.getMessage(), e);
             return "";
         }
     }
 
-    private boolean isHallucination(String text, int pcmLength) {
+    /**
+     * Transcribes an uploaded audio file (WAV, M4A, MP3, WebM, etc.) through Groq Whisper.
+     * Used by the mobile app's /api/transcribe endpoint so the phone never needs a Groq key.
+     *
+     * @param audioBytes    Raw uploaded audio file bytes
+     * @param filename      Original filename (used to infer format)
+     * @param contentType   MIME type of the upload
+     * @return Transcribed text (empty string on failure or unusable audio)
+     */
+    public String transcribeAudioFile(byte[] audioBytes, String filename, String contentType) {
+        if (!isConfigured()) {
+            log.warn("[GroqSTT] Groq API key is not configured. Set netra.groq.api-key or GROQ_API_KEY environment variable.");
+            return "";
+        }
+        if (audioBytes == null || audioBytes.length < 100) {
+            log.debug("[GroqSTT] Uploaded audio file too short for transcription.");
+            return "";
+        }
+        try {
+            String safeName = (filename == null || filename.isBlank()) ? "audio.wav" : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+            String safeType = (contentType == null || contentType.isBlank() || contentType.equals("application/octet-stream"))
+                    ? guessContentType(safeName)
+                    : contentType;
+            return sendToGroq(audioBytes, safeName, safeType);
+        } catch (Exception e) {
+            log.error("[GroqSTT] File transcription error: {}", e.getMessage(), e);
+            return "";
+        }
+    }
+
+    private String guessContentType(String filename) {
+        String lower = filename.toLowerCase();
+        if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".webm")) return "audio/webm";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        return "audio/wav";
+    }
+
+    private String sendToGroq(byte[] audioBytes, String filename, String contentType) throws Exception {
+        log.info("[GroqSTT] Sending {} KB {} audio to Groq Whisper ({})…",
+                audioBytes.length / 1024, contentType, modelName);
+
+        String boundary = "----NetraBoundary" + UUID.randomUUID().toString().replace("-", "");
+        byte[] multipartBody = buildMultipartFormData(boundary, audioBytes, filename, contentType);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(GROQ_WHISPER_URL))
+                .header("Authorization", "Bearer " + groqApiKey)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .timeout(Duration.ofSeconds(25))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipartBody))
+                .build();
+
+        HttpResponse<String> response = httpClient().send(request, HttpResponse.BodyHandlers.ofString());
+
+        if (response.statusCode() == 200) {
+            JsonNode root = objectMapper.readTree(response.body());
+            String transcription = root.path("text").asText("").trim();
+            log.info("[GroqSTT] Transcription result: \"{}\"", transcription);
+
+            if (isHallucination(transcription)) {
+                log.warn("[GroqSTT] Discarded hallucinated or unusable transcription: \"{}\"", transcription);
+                return "";
+            }
+            return transcription;
+        } else {
+            log.error("[GroqSTT] Groq Whisper API returned HTTP {}: {}", response.statusCode(), response.body());
+            return "";
+        }
+    }
+
+    private boolean isHallucination(String text) {
         if (text == null || text.isBlank()) return true;
         String cleaned = text.trim();
         String lower = cleaned.toLowerCase().replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
@@ -169,14 +221,14 @@ public class GroqTranscriptionService {
     /**
      * Constructs a multipart/form-data payload with the audio file and model parameters.
      */
-    private byte[] buildMultipartFormData(String boundary, byte[] wavBytes, String model) throws IOException {
+    private byte[] buildMultipartFormData(String boundary, byte[] audioBytes, String filename, String contentType) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         String lineBreak = "\r\n";
 
         // Field: model
         baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
         baos.write(("Content-Disposition: form-data; name=\"model\"" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
-        baos.write((model + lineBreak).getBytes(StandardCharsets.UTF_8));
+        baos.write((modelName + lineBreak).getBytes(StandardCharsets.UTF_8));
 
         // Field: language (lock to English to prevent foreign language hallucinations)
         baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
@@ -195,9 +247,9 @@ public class GroqTranscriptionService {
 
         // Field: file
         baos.write(("--" + boundary + lineBreak).getBytes(StandardCharsets.UTF_8));
-        baos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"" + lineBreak).getBytes(StandardCharsets.UTF_8));
-        baos.write(("Content-Type: audio/wav" + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
-        baos.write(wavBytes);
+        baos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"" + lineBreak).getBytes(StandardCharsets.UTF_8));
+        baos.write(("Content-Type: " + contentType + lineBreak + lineBreak).getBytes(StandardCharsets.UTF_8));
+        baos.write(audioBytes);
         baos.write(lineBreak.getBytes(StandardCharsets.UTF_8));
 
         // End boundary

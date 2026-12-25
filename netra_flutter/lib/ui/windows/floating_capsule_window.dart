@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/state/netra_state.dart';
@@ -17,6 +17,7 @@ class FloatingCapsuleWindow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(netraStateProvider);
+    final amplitude = ref.watch(audioAmplitudeProvider);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -26,7 +27,7 @@ class FloatingCapsuleWindow extends ConsumerWidget {
           height: NetraConstants.capsuleHeight,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: NetraConstants.backgroundObsidian.withOpacity(0.92),
+            color: NetraConstants.backgroundObsidian.withValues(alpha: 0.92),
             borderRadius: BorderRadius.circular(32),
             border: Border.all(
               color: _getBorderColor(state.mode),
@@ -34,12 +35,12 @@ class FloatingCapsuleWindow extends ConsumerWidget {
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.55),
+                color: Colors.black.withValues(alpha: 0.55),
                 blurRadius: 16,
                 offset: const Offset(0, 6),
               ),
               BoxShadow(
-                color: _getGlowColor(state.mode).withOpacity(0.25),
+                color: _getGlowColor(state.mode).withValues(alpha: 0.25),
                 blurRadius: 20,
                 spreadRadius: 2,
               ),
@@ -50,7 +51,7 @@ class FloatingCapsuleWindow extends ConsumerWidget {
               // Mini Glowing Orb Indicator
               GlowingOrb(
                 mode: state.mode,
-                amplitude: state.audioAmplitude,
+                amplitude: amplitude,
                 size: 34,
                 onTap: onToggleListen,
               ),
@@ -123,11 +124,11 @@ class FloatingCapsuleWindow extends ConsumerWidget {
       case AssistantMode.idle:
         return NetraConstants.surfaceCardBorder;
       case AssistantMode.listening:
-        return NetraConstants.accentCyan.withOpacity(0.8);
+        return NetraConstants.accentCyan.withValues(alpha: 0.8);
       case AssistantMode.thinking:
-        return NetraConstants.accentAmber.withOpacity(0.8);
+        return NetraConstants.accentAmber.withValues(alpha: 0.8);
       case AssistantMode.speaking:
-        return NetraConstants.accentGreen.withOpacity(0.8);
+        return NetraConstants.accentGreen.withValues(alpha: 0.8);
     }
   }
 
@@ -144,3 +145,4 @@ class FloatingCapsuleWindow extends ConsumerWidget {
     }
   }
 }
+

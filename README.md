@@ -1,111 +1,125 @@
 # Project NETRA (नेत्र) — Personal AI Assistant
 
-> **Autonomous personal AI assistant** powered by **Google Gemini 1.5 Flash**, **Porcupine wake-word engine**, **Groq Whisper**, and **LangChain4j**, built on **Java 21 + Spring Boot 3.3**.
+> **Personal AI assistant** powered by **Google Gemini**, **Groq Whisper**, **Vosk** wake-word detection, and **LangChain4j**, built on **Java 21 + Spring Boot 3.3**, with an **Android + Windows Flutter client**.
+
+NETRA works in two modes:
+
+- **NETRA Cloud (Android default):** the phone chats directly with Gemini using your own API key and uses Groq directly for voice input — no PC required.
+- **PC Daemon:** the Flutter app connects to the Spring Boot daemon on your PC for desktop control, local voice loop, screen vision, and system tools. Mobile voice uploads can use the daemon's Groq key via `POST /api/transcribe`.
 
 ---
 
-## ✨ System Architecture
+## 📱 Android app (Play Store)
 
-NETRA runs an always-listening, event-driven voice and multimodal assistant lifecycle:
+The Flutter client lives in [`netra_flutter/`](netra_flutter/). It includes onboarding/settings, secure key storage, optimized voice orb, robust VAD, TTS replies, error handling, and a complete signed-release-ready Android project (`com.netra.assistant`, target SDK 36).
+
+```powershell
+cd netra_flutter
+flutter pub get
+flutter run -d android
+# Release builds:
+flutter build appbundle --release
+flutter build apk --release
+```
+
+- Client documentation: [`netra_flutter/README.md`](netra_flutter/README.md)
+- **Play Store publishing guide:** [`docs/PLAY_STORE_GUIDE.md`](docs/PLAY_STORE_GUIDE.md)
+- **Privacy policy:** [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md)
+- Store graphics: `netra_flutter/store_assets/`
+
+---
+
+## ✨ Backend architecture
 
 ```
-[TargetDataLine Microphone]
-           │ (16kHz 16-bit PCM on Java 21 Virtual Thread)
+[TargetDataLine Microphone] (optional: NETRA_VOICE_ENABLED=false on headless servers)
+           │ (16kHz 16-bit PCM)
            ▼
-[Porcupine Wake-Word Engine]  ──► Keyword: "Netra" (or JARVIS fallback)
+[Vosk Wake-Word Engine]       ──► "Netra" wake word
            │
-           ▼ (Triggered)
+           ▼
    [Chime Emitter]            ──► Dual-frequency wake chime
            │
- [VAD Speech Recorder]        ──► Records until 1.5s silence (RMS-based)
+ [VAD Speech Recorder]        ──► Records until silence
            │
- [Groq Whisper STT API]       ──► Fast speech-to-text (whisper-large-v3)
+ [Groq Whisper STT API]       ──► Fast speech-to-text
            │
  [PersonalAgent / Gemini]     ──► LangChain4j AI orchestration + tools
-    ├── ScreenVisionTool      ──► java.awt.Robot screenshot + Gemini Vision
-    ├── SystemTools           ──► Local file search, desktop app launching, URL opening
+    ├── DesktopActionTool     ──► Open/control desktop apps, web, windows
+    ├── MediaAndSystemTool    ──► Media & system actions
+    ├── ScreenVisionTool      ──► Screenshot + Gemini Vision analysis
     └── WebSearchTool         ──► Tavily AI Search + DuckDuckGo fallback
            │
- [Speaker Audio Playback]     ──► Native Windows TTS speech output
+ [Speaker Audio Playback]     ──► Windows TTS speech output (optional)
            │
-[5-Second Follow-Up Window]   ──► Keeps mic open; continue conversation without wake-word
-           │ (5s silence)
+[Follow-Up Window]            ──► Continue conversation without wake word
+           │
            ▼
 [Standby Keyword Mode]
 ```
 
----
+### API endpoints
 
-## ⚡ Features & Capabilities
-
-| Feature | Mechanism |
-|---|---|
-| 🎙 **Wake-Word Engine** | Local wake-word detection via `ai.picovoice:porcupine-java` (version 3.0.2) running on a Java 21 Virtual Thread. |
-| 🔔 **Subtle Wake Chime** | Dual-tone sine wave chime synthesized in RAM with zero disk I/O. |
-| 🤫 **RMS-Based VAD** | Voice Activity Detection stops recording after **1.5 seconds of consecutive silence**. |
-| ⚡ **Groq Whisper STT** | Streams WAV audio buffer via Java 21 `HttpClient` multipart request to `whisper-large-v3`. |
-| 👁 **Screen Vision** | Full screen capture via `java.awt.Robot` with multimodal Gemini Vision analysis. |
-| 📂 **System Tools** | Native file finder (restricted to user home directory) and desktop application launcher (`SystemTools`). |
-| 🌐 **Web Search** | Live web searching via **Tavily AI Search** with automatic **DuckDuckGo** fallback. |
-| 🔊 **Audio Playback** | Natural text-to-speech synthesized through laptop speakers with instant interruption on stop commands. |
-| 🔁 **5s Follow-Up Window** | Keeps microphone listening for 5 seconds after speaking so you can follow up without repeating "Netra". |
-| 🛑 **Voice Control Commands** | Direct voice control for immediate stop, sleep mode, wake up, and shutdown. |
-
-### 🗣️ Voice Commands Quick Reference
-
-| Intent | Voice Command | Behavior |
+| Method | Path | Purpose |
 |---|---|---|
-| **Start / Wake Up** | `"Hey Netra"` or `"Netra"` | Plays chime, wakes assistant, and starts recording your request. |
-| **Stop / Cancel** | `"Stop"`, `"Cancel"`, `"Never mind"`, `"Dismiss"` | Immediately aborts active speech and queries; plays dismiss tone and returns to standby. |
-| **Go to Sleep** | `"Go to sleep"`, `"Stop listening"`, `"Mute"` | Enters low-power `SLEEPING` mode. Mic ignores casual chatter. |
-| **Wake from Sleep** | `"Wake up"`, `"Wake up Netra"`, `"Hey Netra"` | Awakens from sleep mode and enters active listening window. |
-| **Shut Down** | `"Shut down"`, `"Exit"`, `"Quit Netra"` | Bids farewell and safely terminates the application. |
+| `GET` | `/api/health` | Health check (`{"status":"online","agent":"NETRA","version":"1.0.0"}`) |
+| `POST` | `/api/chat` | Chat with the daemon (`{"message": "..."}` → `{"reply": "..."}`) |
+| `POST` | `/api/chat/clear` | Clear daemon conversation memory |
+| `POST` | `/api/transcribe` | Multipart (`file`) audio upload → `{"text": "..."}` for the mobile app |
+| `POST` | `/api/voice/stop` / `sleep` / `wake` | Control the PC voice loop |
+| `GET` | `/api/voice/status` | Get voice loop status |
+
+`/api/transcribe` returns `400` for an empty upload, `503` when the daemon has no Groq key configured, `422` when the transcript is empty, and `500` on transcription failure.
 
 ---
 
-## ⚙️ Configuration (`src/main/resources/application.properties`)
+## ⚙️ Configuration
+
+Create a `.env` file in the project root (gitignored) or set environment variables:
 
 ```properties
-# ── Gemini API (Reasoning & Screen Vision) ────────────────────
-netra.gemini.api-key=${GEMINI_API_KEY:YOUR_GEMINI_API_KEY_HERE}
-netra.gemini.model-name=gemini-1.5-flash
-netra.memory.window-size=15
+GEMINI_API_KEY=your_gemini_api_key
+GROQ_API_KEY=your_groq_key
 
-# ── Picovoice Porcupine (Wake-Word Engine) ────────────────────
-# Get a free key at https://console.picovoice.ai/
-netra.porcupine.access-key=${PICOVOICE_ACCESS_KEY:YOUR_PICOVOICE_ACCESS_KEY_HERE}
-netra.porcupine.keyword-path=${NETRA_KEYWORD_PATH:}
-netra.porcupine.sensitivity=0.5
-
-# ── Groq Whisper (Speech-To-Text / VAD) ───────────────────────
-# Get a free key at https://console.groq.com/keys
-netra.groq.api-key=${GROQ_API_KEY:YOUR_GROQ_API_KEY_HERE}
-netra.groq.model=whisper-large-v3
-
-# ── VAD & Follow-Up Window ───────────────────────────────────
-netra.vad.silence-threshold=600.0
-netra.vad.silence-duration-ms=1500
-netra.follow-up.window-ms=5000
-
-# ── Audio Playback (Speaker TTS) ──────────────────────────────
-netra.tts.enabled=true
-
-# ── Web Search ────────────────────────────────────────────────
-netra.tavily.api-key=${TAVILY_API_KEY:}
+# Optional
+TAVILY_API_KEY=
+NETRA_VOICE_ENABLED=true    # set false on headless/remote servers to disable PC mic loop
+NETRA_TTS_ENABLED=true      # set false to disable PC speaker TTS
 ```
+
+Key settings in `src/main/resources/application.properties`:
+
+- `netra.gemini.model-name=gemini-3.5-flash-lite`, fallback `gemini-flash-latest`
+- `netra.groq.model=whisper-large-v3-turbo`
+- `netra.vosk.model-path=models/vosk-model-small-en-us-0.15`
+- `spring.servlet.multipart.max-file-size=25MB` for mobile audio uploads
+- `server.compression.enabled=true` for faster mobile responses
 
 ---
 
-## 🚀 Running NETRA
+## 🚀 Running the backend
 
 ```powershell
-# Set API keys
-$env:GEMINI_API_KEY = "your_gemini_key"
-$env:PICOVOICE_ACCESS_KEY = "your_picovoice_key" # optional: enables wake word
-$env:GROQ_API_KEY = "your_groq_key"             # optional: enables whisper STT
-
-# Launch with Maven or run.bat
+# Set keys in .env or in the shell, then:
 .\run.bat
+# or
+.\mvnw.cmd spring-boot:run
 ```
 
-Open **[http://localhost:8080](http://localhost:8080)** to access the visual glassmorphic dashboard while NETRA listens for your voice commands in the background!
+Open <http://localhost:8080> for the web dashboard.
+
+### Running tests
+
+```powershell
+.\mvnw.cmd test
+```
+
+Test reports are written to `target/surefire-reports/`.
+
+---
+
+## 🔐 Security notes
+
+- `.env`, `netra_flutter/android/key.properties`, and `*.jks` keystores are gitignored — never commit them.
+- Android API keys are stored in Keystore-backed secure storage; Android backups are disabled for the app.
+- For remote daemon access, put the backend behind HTTPS. Local LAN `http://` works for testing because the Android manifest allows cleartext traffic.

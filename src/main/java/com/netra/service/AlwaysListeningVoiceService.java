@@ -2,6 +2,7 @@ package com.netra.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.netra.NetraApplication;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -18,9 +19,20 @@ import com.netra.ui.FloatingStatusCapsule;
 import javax.sound.sampled.*;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * AlwaysListeningVoiceService — 100% Offline & Free Wake-Word Detection using
@@ -138,18 +150,21 @@ public class AlwaysListeningVoiceService {
         }
     }
 
+    private static final String VOSK_MODEL_NAME = "vosk-model-small-en-us-0.15";
+    private static final String VOSK_MODEL_URL =
+            "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip";
+
     private void runVoicePipeline() {
         log.info("[VoiceService] Initializing Always-Listening Vosk Pipeline on Java 21 Virtual Thread…");
 
-        File modelDir = new File(modelPath);
-        if (!modelDir.exists() || !modelDir.isDirectory()) {
-            log.warn("[VoiceService] Vosk model directory not found at '{}'. Voice wake-word is standby.",
-                    modelDir.getAbsolutePath());
+        File modelDir = resolveOrDownloadVoskModel();
+        if (modelDir == null || !modelDir.exists() || !modelDir.isDirectory()) {
+            log.warn("[VoiceService] Vosk model unavailable. Voice wake-word will remain on standby.");
             return;
         }
 
         try {
-            initVosk();
+            initVosk(modelDir);
             initAudioLine();
         } catch (Exception e) {
             log.error("[VoiceService] Failed to initialize Vosk voice engine: {}", e.getMessage(), e);
@@ -186,10 +201,98 @@ public class AlwaysListeningVoiceService {
     private static final String WAKE_GRAMMAR =
             "[\"netra\", \"hey netra\", \"wake up\", \"wake up netra\", \"jarvis\", \"hey jarvis\", \"computer\", \"assistant\", \"nature\", \"hey nature\", \"neutral\", \"hey neutral\", \"nitro\", \"hey nitro\", \"metro\", \"hey metro\", \"listen\", \"hey\", \"[unk]\"]";
 
-    private void initVosk() throws Exception {
+    private File resolveOrDownloadVoskModel() {
+        // 1. Configured path (e.g., bundled ./models/vosk-model-small-en-us-0.15)
+        File configured = new File(modelPath);
+        if (configured.exists() && configured.isDirectory()) {
+            return configured;
+        }
+
+        // 2. OS app-data cache (%LOCALAPPDATA%\NETRA\models\... or ~/.local/share/netra/models/...)
+        Path cacheRoot = NetraApplication.resolveAppDataDir().resolve("models");
+        Path cachedModel = cacheRoot.resolve(VOSK_MODEL_NAME);
+        if (Files.isDirectory(cachedModel)) {
+            log.info("[VoiceService] Using cached Vosk model at {}", cachedModel);
+            return cachedModel.toFile();
+        }
+
+        // 3. Auto-download and extract silently on first launch
+        log.info("[VoiceService] Vosk model not found locally. Downloading {} to {}…", VOSK_MODEL_NAME, cacheRoot);
+        if (statusCapsule != null) {
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.STANDBY, "Downloading voice model...");
+        }
+        Path tempZip = null;
+        try {
+            Files.createDirectories(cacheRoot);
+            tempZip = Files.createTempFile(cacheRoot, "vosk_model_", ".zip");
+
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(20))
+                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(VOSK_MODEL_URL))
+                    .timeout(Duration.ofMinutes(5))
+                    .GET()
+                    .build();
+            HttpResponse<Path> response = client.send(request, HttpResponse.BodyHandlers.ofFile(tempZip));
+            if (response.statusCode() != 200) {
+                log.warn("[VoiceService] Failed to download Vosk model (HTTP {}).", response.statusCode());
+                return null;
+            }
+
+            unzipSafely(tempZip, cacheRoot);
+            if (Files.isDirectory(cachedModel)) {
+                log.info("[VoiceService] Vosk model downloaded and cached successfully at {}", cachedModel);
+                return cachedModel.toFile();
+            }
+            log.warn("[VoiceService] Vosk archive extracted but '{}' directory was not found.", cachedModel);
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("[VoiceService] Vosk model download interrupted.");
+            return null;
+        } catch (Exception e) {
+            log.warn("[VoiceService] Could not auto-download Vosk model: {}", e.getMessage());
+            return null;
+        } finally {
+            if (tempZip != null) {
+                try {
+                    Files.deleteIfExists(tempZip);
+                } catch (Exception ignored) {
+                }
+            }
+            if (statusCapsule != null) {
+                statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
+            }
+        }
+    }
+
+    private void unzipSafely(Path zipFile, Path targetDir) throws Exception {
+        Path normalizedRoot = targetDir.toAbsolutePath().normalize();
+        try (InputStream is = Files.newInputStream(zipFile);
+             ZipInputStream zis = new ZipInputStream(is)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                Path resolved = normalizedRoot.resolve(entry.getName()).normalize();
+                if (!resolved.startsWith(normalizedRoot)) {
+                    throw new SecurityException("Blocked unsafe zip entry: " + entry.getName());
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(resolved);
+                } else {
+                    Files.createDirectories(resolved.getParent());
+                    Files.copy(zis, resolved, StandardCopyOption.REPLACE_EXISTING);
+                }
+                zis.closeEntry();
+            }
+        }
+    }
+
+    private void initVosk(File modelDir) throws Exception {
         LibVosk.setLogLevel(LogLevel.WARNINGS);
-        log.info("[VoiceService] Loading Vosk acoustic model from: {}", new File(modelPath).getAbsolutePath());
-        this.voskModel = new Model(modelPath);
+        log.info("[VoiceService] Loading Vosk acoustic model from: {}", modelDir.getAbsolutePath());
+        this.voskModel = new Model(modelDir.getAbsolutePath());
         // Constrain recognizer with wake-word grammar so Vosk directly maps speech phonemes to "netra" / "hey netra"
         this.recognizer = new Recognizer(voskModel, 16000.0f, WAKE_GRAMMAR);
         log.info("[VoiceService] Vosk acoustic model loaded with custom wake-word grammar successfully.");
@@ -329,7 +432,7 @@ public class AlwaysListeningVoiceService {
             }
             audioPlayerService.playChime();
             try {
-                Thread.sleep(100);
+                Thread.sleep(40);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -398,20 +501,23 @@ public class AlwaysListeningVoiceService {
             return;
         }
 
-        // Processing & Execution
+        // Processing & Execution (with lightweight System.nanoTime() turn breakdown)
+        long turnStartNs = System.nanoTime();
         currentState = VoiceState.PROCESSING;
         statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING, "Understanding...");
         log.info("[VoiceService] Transcribing {} KB audio via Groq Whisper…", pcmData.length / 1024);
+        long sttStartNs = System.nanoTime();
         String transcribedText = transcriptionService.transcribe(pcmData);
+        long sttMs = (System.nanoTime() - sttStartNs) / 1_000_000L;
 
         if (transcribedText.isBlank()) {
-            log.warn("[VoiceService] Empty transcription. Returning to standby.");
+            log.warn("[VoiceService] Empty transcription ({} ms). Returning to standby.", sttMs);
             currentState = VoiceState.STANDBY;
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
             return;
         }
 
-        log.info("[VoiceService] Transcribed: \"{}\"", transcribedText);
+        log.info("[VoiceService] Transcribed in {} ms: \"{}\"", sttMs, transcribedText);
 
         // Check for direct voice control commands (Stop, Cancel, Sleep, Shutdown)
         if (handleDirectVoiceCommands(transcribedText)) {
@@ -422,8 +528,11 @@ public class AlwaysListeningVoiceService {
         if (isGreetingCommand(transcribedText)) {
             log.info("[VoiceService] Direct wake greeting recognized ('{}'). Responding instantly.", transcribedText);
             currentState = VoiceState.SPEAKING;
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Yes Chief, I'm listening.");
+            long ttsStartNs = System.nanoTime();
             speakWithMicMuted("Yes Chief, I'm listening.");
+            long ttsMs = (System.nanoTime() - ttsStartNs) / 1_000_000L;
+            logTurnBreakdown(totalRecordingMs, sttMs, 0L, ttsMs, (System.nanoTime() - turnStartNs) / 1_000_000L);
             if (running.get() && currentState == VoiceState.SPEAKING) {
                 currentState = VoiceState.FOLLOW_UP;
                 statusCapsule.setState(FloatingStatusCapsule.CapsuleState.LISTENING);
@@ -431,23 +540,33 @@ public class AlwaysListeningVoiceService {
             return;
         }
 
+        long llmMs = 0L;
+        long ttsMs = 0L;
         try {
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.THINKING, "Thinking...");
             log.info("[VoiceService] Executing query via LangChain4j agent…");
+            long llmStartNs = System.nanoTime();
             String reply = conversationService.ask(transcribedText);
-            log.info("[VoiceService] Agent reply ({} chars): \"{}\"", reply.length(), reply);
+            llmMs = (System.nanoTime() - llmStartNs) / 1_000_000L;
+            log.info("[VoiceService] Agent reply ({} chars) in {} ms: \"{}\"", reply.length(), llmMs, reply);
 
             // Audio Playback (mic muted to prevent speaker echo)
             currentState = VoiceState.SPEAKING;
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, reply);
+            long ttsStartNs = System.nanoTime();
             speakWithMicMuted(reply);
+            ttsMs = (System.nanoTime() - ttsStartNs) / 1_000_000L;
 
         } catch (Exception e) {
             log.error("[VoiceService] Error during agent execution: {}", e.getMessage(), e);
             currentState = VoiceState.SPEAKING;
-            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Speaking...");
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, "Sorry, I encountered an error executing that request.");
+            long ttsStartNs = System.nanoTime();
             speakWithMicMuted("Sorry, I encountered an error executing that request.");
+            ttsMs = (System.nanoTime() - ttsStartNs) / 1_000_000L;
         }
+
+        logTurnBreakdown(totalRecordingMs, sttMs, llmMs, ttsMs, (System.nanoTime() - turnStartNs) / 1_000_000L);
 
         // Enter follow-up window only if not interrupted/cancelled during playback
         if (running.get() && currentState == VoiceState.SPEAKING) {
@@ -699,7 +818,7 @@ public class AlwaysListeningVoiceService {
             audioPlayerService.speak(text);
         } finally {
             try {
-                Thread.sleep(250);
+                Thread.sleep(100);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -772,6 +891,27 @@ public class AlwaysListeningVoiceService {
                 }
             }
         }
+    }
+
+    private void logTurnBreakdown(long captureMs, long sttMs, long llmMs, long ttsMs, long postCaptureTotalMs) {
+        long denom = Math.max(1L, postCaptureTotalMs);
+        log.info(String.format(
+                """
+                [Latency] Voice Turn Breakdown:
+                  Phase                  | Duration (ms) | %% of Processing
+                  -----------------------+---------------+----------------
+                  Capture / VAD          | %13d | (pre-processing)
+                  STT (Groq Whisper)     | %13d | %13.1f%%
+                  LLM + Tool Execution   | %13d | %13.1f%%
+                  TTS (Speech Playback)  | %13d | %13.1f%%
+                  Total (post-capture)   | %13d |         100.0%%
+                """,
+                captureMs,
+                sttMs, (sttMs * 100.0) / denom,
+                llmMs, (llmMs * 100.0) / denom,
+                ttsMs, (ttsMs * 100.0) / denom,
+                postCaptureTotalMs
+        ));
     }
 
     private double calculateRms(short[] samples, int count) {

@@ -1,5 +1,7 @@
 package com.netra.service;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -8,21 +10,27 @@ import org.springframework.stereotype.Service;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.util.Base64;
 
 /**
- * AudioPlayerService — Handles subtle audio notifications and text-to-speech output.
+ * AudioPlayerService — Handles subtle audio notifications and low-latency text-to-speech output.
  *
  * Chime: Synthesized mathematically in RAM using smooth sine waves. Zero disk I/O.
- * Speech: Synthesizes responses via the native Windows SpeechSynthesizer (SAPI)
- * directly through laptop speakers.
+ * Speech: Uses a single persistent native Windows SpeechSynthesizer (SAPI) PowerShell worker
+ * communicated over stdin/stdout (eliminates cold powershell.exe startup and temp .ps1 disk I/O
+ * on every voice turn).
  */
 @Service
 public class AudioPlayerService {
 
     private static final Logger log = LoggerFactory.getLogger(AudioPlayerService.class);
+    private static final String DONE_MARKER = "__NETRA_TTS_DONE__";
 
     @Value("${netra.tts.enabled:true}")
     private boolean ttsEnabled;
@@ -33,20 +41,42 @@ public class AudioPlayerService {
     @Value("${netra.tts.rate:2}")
     private int speechRate;
 
-    private final java.util.concurrent.atomic.AtomicReference<Process> activeSpeechProcess = new java.util.concurrent.atomic.AtomicReference<>();
+    private final Object workerLock = new Object();
+    private volatile Process workerProcess;
+    private volatile BufferedWriter workerStdin;
+    private volatile BufferedReader workerStdout;
+
+    @PostConstruct
+    public void warmUp() {
+        if (!ttsEnabled) {
+            return;
+        }
+        Thread.ofVirtual()
+                .name("netra-tts-warmup")
+                .start(() -> {
+                    synchronized (workerLock) {
+                        ensureWorkerRunning();
+                    }
+                });
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        stopSpeaking();
+    }
 
     /**
      * Emits a pleasant, modern dual-frequency wake chime (Zero external audio files).
      */
     public void playChime() {
-        playTwoTone(587.33, 880.00, 90, 140);
+        playTwoTone(587.33, 880.00, 75, 110);
     }
 
     /**
      * Emits a soft descending dismiss chime when cancelling, stopping, or going to sleep.
      */
     public void playDismissChime() {
-        playTwoTone(784.00, 392.00, 80, 130);
+        playTwoTone(784.00, 392.00, 70, 110);
     }
 
     private void playTwoTone(double freq1, double freq2, int duration1Ms, int duration2Ms) {
@@ -87,9 +117,13 @@ public class AudioPlayerService {
 
     /**
      * Stops any ongoing Windows TTS speech playback immediately.
+     * The persistent worker restarts automatically on the next speak() call.
      */
     public void stopSpeaking() {
-        Process proc = activeSpeechProcess.getAndSet(null);
+        Process proc = workerProcess;
+        workerProcess = null;
+        workerStdin = null;
+        workerStdout = null;
         if (proc != null && proc.isAlive()) {
             log.info("[TTS] Interrupting active speech playback.");
             proc.destroyForcibly();
@@ -97,11 +131,8 @@ public class AudioPlayerService {
     }
 
     /**
-     * Speaks the assistant's reply through laptop speakers using native Windows TTS.
+     * Speaks the assistant's reply through the persistent Windows TTS worker.
      * Blocks until playback completes so the follow-up window starts precisely after speech ends.
-     * Can be interrupted via stopSpeaking().
-     *
-     * @param rawText Text reply from the LLM (may contain markdown).
      */
     public void speak(String rawText) {
         if (!ttsEnabled || rawText == null || rawText.isBlank()) {
@@ -113,55 +144,84 @@ public class AudioPlayerService {
             return;
         }
 
-        log.info("[TTS] Speaking reply ({} characters)…", spokenText.length());
+        long startNs = System.nanoTime();
+        String b64 = Base64.getEncoder().encodeToString(spokenText.getBytes(StandardCharsets.UTF_8));
 
-        try {
-            // Write clean speech script to a temporary PowerShell script file to avoid escaping issues
-            Path tempScript = Files.createTempFile("netra_tts_", ".ps1");
-            try {
-                // Escape single quotes for PowerShell literal
-                String escapedText = spokenText.replace("'", "''");
-                String script = """
-                    Add-Type -AssemblyName System.Speech
-                    $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-                    try {
-                        $synth.SelectVoice('%s')
-                    } catch {
-                        $femaleVoice = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and ($_.VoiceInfo.Gender -eq 'Female' -or $_.VoiceInfo.Name -like '*Zira*') } | Select-Object -First 1
-                        if ($femaleVoice) {
-                            $synth.SelectVoice($femaleVoice.VoiceInfo.Name)
-                        }
-                    }
-                    $synth.Rate = %d
-                    $synth.Volume = 100
-                    $synth.Speak('%s')
-                    """.formatted(voiceName, speechRate, escapedText);
-
-                Files.writeString(tempScript, script, StandardCharsets.UTF_8);
-
-                ProcessBuilder pb = new ProcessBuilder(
-                        "powershell.exe",
-                        "-NoProfile",
-                        "-ExecutionPolicy", "Bypass",
-                        "-File", tempScript.toAbsolutePath().toString()
-                );
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-                activeSpeechProcess.set(process);
-
-                try {
-                    process.waitFor();
-                } finally {
-                    activeSpeechProcess.compareAndSet(process, null);
-                }
-            } finally {
-                Files.deleteIfExists(tempScript);
+        synchronized (workerLock) {
+            if (!ensureWorkerRunning()) {
+                log.warn("[TTS] Persistent TTS worker unavailable.");
+                return;
             }
+            try {
+                BufferedWriter stdin = workerStdin;
+                BufferedReader stdout = workerStdout;
+                if (stdin == null || stdout == null) {
+                    return;
+                }
+                stdin.write(b64);
+                stdin.newLine();
+                stdin.flush();
 
-            log.info("[TTS] Speech playback complete.");
+                String line;
+                while ((line = stdout.readLine()) != null) {
+                    if (DONE_MARKER.equals(line.trim())) {
+                        break;
+                    }
+                }
+                long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+                log.info("[TTS] Spoken reply ({} chars) finished in {} ms.", spokenText.length(), elapsedMs);
+            } catch (IOException e) {
+                log.debug("[TTS] Worker interrupted or exited: {}", e.getMessage());
+                stopSpeaking();
+            }
+        }
+    }
 
+    private boolean ensureWorkerRunning() {
+        if (workerProcess != null && workerProcess.isAlive() && workerStdin != null && workerStdout != null) {
+            return true;
+        }
+        try {
+            long startNs = System.nanoTime();
+            String safeVoice = voiceName.replace("'", "''");
+            String initScript = """
+                Add-Type -AssemblyName System.Speech
+                $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+                try { $synth.SelectVoice('%s') } catch {
+                    $fv = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and ($_.VoiceInfo.Gender -eq 'Female' -or $_.VoiceInfo.Name -like '*Zira*') } | Select-Object -First 1
+                    if ($fv) { $synth.SelectVoice($fv.VoiceInfo.Name) }
+                }
+                $synth.Rate = %d
+                $synth.Volume = 100
+                [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+                while ($null -ne ($line = [Console]::In.ReadLine())) {
+                    if ($line -eq '') { continue }
+                    try {
+                        $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+                        $synth.Speak($txt)
+                    } catch { }
+                    [Console]::Out.WriteLine('%s')
+                    [Console]::Out.Flush()
+                }
+                """.formatted(safeVoice, speechRate, DONE_MARKER);
+
+            String encodedCmd = Base64.getEncoder().encodeToString(initScript.getBytes(StandardCharsets.UTF_16LE));
+            ProcessBuilder pb = new ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy", "Bypass",
+                    "-EncodedCommand", encodedCmd
+            );
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            workerProcess = proc;
+            workerStdin = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
+            workerStdout = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+            log.info("[TTS] Persistent Windows SAPI worker started in {} ms.", (System.nanoTime() - startNs) / 1_000_000L);
+            return true;
         } catch (Exception e) {
-            log.error("[TTS] Speech synthesis failed: {}", e.getMessage(), e);
+            log.error("[TTS] Failed to start persistent TTS worker: {}", e.getMessage(), e);
+            return false;
         }
     }
 
@@ -169,19 +229,12 @@ public class AudioPlayerService {
      * Strips markdown syntax, urls, and code blocks so speech output sounds natural.
      */
     private String cleanMarkdownForSpeech(String text) {
-        // Remove code blocks
         String clean = text.replaceAll("```[\\s\\S]*?```", " Code snippet. ");
-        // Remove inline code
         clean = clean.replaceAll("`([^`]+)`", "$1");
-        // Remove URLs
         clean = clean.replaceAll("https?://\\S+", "");
-        // Remove markdown headers
         clean = clean.replaceAll("#{1,6}\\s*", "");
-        // Remove bold/italic markers
         clean = clean.replaceAll("[*_~]", "");
-        // Remove list bullets
         clean = clean.replaceAll("^[\\s]*[-*+]\\s+", "");
-        // Replace multiple newlines or spaces with single space
         clean = clean.replaceAll("\\s+", " ").trim();
         return clean;
     }
