@@ -694,8 +694,10 @@ public class DesktopActionTool {
             return true;
         }
         String exeName = trimmed.toLowerCase().endsWith(".exe") ? trimmed : trimmed + ".exe";
-        return runProbe("reg", "query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeName, "/ve")
-                || runProbe("reg", "query", "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeName, "/ve");
+        if (runProbe("reg", "query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeName, "/ve")) {
+            return true;
+        }
+        return runProbe("reg", "query", "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeName, "/ve");
     }
 
     private boolean runProbe(String... cmd) {
@@ -746,7 +748,7 @@ public class DesktopActionTool {
                             || lower.endsWith(" " + key)
                             || lower.contains(" " + key + " ");
                 })
-                .map(Map.Entry::getValue)
+                .map(e -> e.getValue())
                 .findFirst()
                 .orElse(null);
     }

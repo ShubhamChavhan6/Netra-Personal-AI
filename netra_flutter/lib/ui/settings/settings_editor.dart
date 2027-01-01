@@ -172,7 +172,7 @@ class _SettingsEditorState extends State<SettingsEditor> {
         if (!mounted) return;
         setState(() {
           _testPassed = true;
-          _testMessage = 'Gemini API key verified â€” cloud mode is ready.';
+          _testMessage = 'Gemini API key verified — cloud mode is ready.';
         });
       } else {
         final api = ApiService(baseUrl: settings.backendUrl);
@@ -293,7 +293,7 @@ class _SettingsEditorState extends State<SettingsEditor> {
             hint: 'gsk_...',
             controller: _groqKeyController,
             helper:
-                'Usually not needed â€” the daemon transcribes audio with its own GROQ_API_KEY.\nAdd one only if your daemon has no Groq key configured.',
+                'Usually not needed — the daemon transcribes audio with its own GROQ_API_KEY.\nAdd one only if your daemon has no Groq key configured.',
           ),
         ],
         if (_testMessage != null) ...[

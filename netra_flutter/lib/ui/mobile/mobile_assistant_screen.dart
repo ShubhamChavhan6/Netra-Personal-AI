@@ -166,6 +166,9 @@ class _MobileAssistantScreenState extends ConsumerState<MobileAssistantScreen> {
     final keyboardVisible = MediaQuery.of(context).viewInsets.bottom > 0;
     final orbSize = keyboardVisible ? 88.0 : 136.0;
     final connected = state.isConnected;
+    final directNeedsSetup =
+        widget.settings.mode == AssistantBackendMode.direct &&
+            !widget.settings.hasGeminiKey;
 
     return Scaffold(
       backgroundColor: NetraConstants.backgroundObsidian,
@@ -238,17 +241,28 @@ class _MobileAssistantScreenState extends ConsumerState<MobileAssistantScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            if (widget.settings.mode == AssistantBackendMode.daemon && !connected)
-              _OfflineBanner(onConfigure: _openSettings),
+            if (directNeedsSetup)
+              _OfflineBanner(
+                message: 'Add your Gemini API key to start chatting',
+                onConfigure: _openSettings,
+              )
+            else if (widget.settings.mode == AssistantBackendMode.daemon &&
+                !connected)
+              _OfflineBanner(
+                message: 'NETRA daemon is offline',
+                onConfigure: _openSettings,
+              ),
 
             // Conversation Transcript
             Expanded(
               child: ChatBubblesView(
                 messages: state.messages,
                 scrollController: _scrollController,
-                emptyHint: widget.settings.mode == AssistantBackendMode.direct
-                    ? 'Tap the orb or type a message to begin'
-                    : 'Tap the orb or type a message â€” connected to your NETRA daemon',
+                emptyHint: directNeedsSetup
+                    ? 'Open Settings to add your Gemini API key'
+                    : widget.settings.mode == AssistantBackendMode.direct
+                        ? 'Tap the orb or type a message to begin'
+                        : 'Tap the orb or type a message — connected to your NETRA daemon',
               ),
             ),
 
@@ -289,7 +303,7 @@ class _MobileAssistantScreenState extends ConsumerState<MobileAssistantScreen> {
 
             SizedBox(height: keyboardVisible ? 6 : 10),
 
-            // Center Dynamic Glowing Voice Orb â€” only this subtree listens to
+            // Center Dynamic Glowing Voice Orb — only this subtree listens to
             // the high-frequency amplitude stream.
             Consumer(
               builder: (context, ref, _) {
@@ -429,9 +443,13 @@ class _MobileAssistantScreenState extends ConsumerState<MobileAssistantScreen> {
 }
 
 class _OfflineBanner extends StatelessWidget {
+  final String message;
   final VoidCallback onConfigure;
 
-  const _OfflineBanner({required this.onConfigure});
+  const _OfflineBanner({
+    required this.message,
+    required this.onConfigure,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -451,10 +469,10 @@ class _OfflineBanner extends StatelessWidget {
           const Icon(Icons.wifi_off_rounded,
               size: 16, color: NetraConstants.accentAmber),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
-              'NETRA daemon is offline',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+              message,
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
             ),
           ),
           TextButton(

@@ -33,10 +33,11 @@ class AgentControllerTest {
         ResponseEntity<AgentController.HealthResponse> response = controller.health();
         assertNotNull(response);
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertNotNull(response.getBody());
-        assertEquals("online", response.getBody().status());
-        assertEquals("NETRA", response.getBody().agent());
-        assertEquals("1.0.0", response.getBody().version());
+        AgentController.HealthResponse body = response.getBody();
+        assertNotNull(body);
+        assertEquals("online", body.status());
+        assertEquals("NETRA", body.agent());
+        assertEquals("1.0.0", body.version());
     }
 
     @Test
@@ -45,8 +46,9 @@ class AgentControllerTest {
         ResponseEntity<AgentController.ChatResponse> response = controller.chat(emptyRequest);
         assertNotNull(response);
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
-        assertNotNull(response.getBody());
-        assertEquals("error", response.getBody().status());
+        AgentController.ChatResponse body = response.getBody();
+        assertNotNull(body);
+        assertEquals("error", body.status());
     }
 
     @Test
@@ -54,13 +56,16 @@ class AgentControllerTest {
         ResponseEntity<AgentController.ChatResponse> chatRes =
                 controller.chat(new AgentController.ChatRequest("Hello"));
         assertEquals(HttpStatus.OK, chatRes.getStatusCode());
-        assertNotNull(chatRes.getBody());
-        assertEquals("ok", chatRes.getBody().status());
-        assertEquals("Echo: Hello", chatRes.getBody().reply());
+        AgentController.ChatResponse chatBody = chatRes.getBody();
+        assertNotNull(chatBody);
+        assertEquals("ok", chatBody.status());
+        assertEquals("Echo: Hello", chatBody.reply());
 
         ResponseEntity<Map<String, String>> clearRes = controller.clearChat();
         assertEquals(HttpStatus.OK, clearRes.getStatusCode());
-        assertEquals("cleared", clearRes.getBody().get("status"));
+        Map<String, String> clearBody = clearRes.getBody();
+        assertNotNull(clearBody);
+        assertEquals("cleared", clearBody.get("status"));
         assertTrue(memory.messages().isEmpty());
     }
 
@@ -78,8 +83,9 @@ class AgentControllerTest {
                 "file", "clip.wav", "audio/wav", new byte[1024]);
         ResponseEntity<Map<String, String>> res = withStt.transcribe(audio);
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, res.getStatusCode());
-        assertNotNull(res.getBody());
-        assertTrue(res.getBody().get("error").contains("not configured"));
+        Map<String, String> body = res.getBody();
+        assertNotNull(body);
+        assertTrue(body.get("error").contains("not configured"));
     }
 
     @Test

@@ -35,6 +35,7 @@ public class GroqTranscriptionService {
     private final String groqApiKey;
     private final String modelName;
     private volatile HttpClient httpClient;
+    private volatile boolean authFailed = false;
     private final ObjectMapper objectMapper;
 
     public GroqTranscriptionService(
@@ -72,6 +73,10 @@ public class GroqTranscriptionService {
 
     public boolean isConfigured() {
         return !groqApiKey.isEmpty() && !groqApiKey.equalsIgnoreCase("YOUR_GROQ_API_KEY_HERE");
+    }
+
+    public boolean isAuthFailed() {
+        return authFailed;
     }
 
     /**
@@ -157,6 +162,7 @@ public class GroqTranscriptionService {
         HttpResponse<String> response = httpClient().send(request, HttpResponse.BodyHandlers.ofString());
 
         if (response.statusCode() == 200) {
+            authFailed = false;
             JsonNode root = objectMapper.readTree(response.body());
             String transcription = root.path("text").asText("").trim();
             log.info("[GroqSTT] Transcription result: \"{}\"", transcription);
@@ -167,6 +173,9 @@ public class GroqTranscriptionService {
             }
             return transcription;
         } else {
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                authFailed = true;
+            }
             log.error("[GroqSTT] Groq Whisper API returned HTTP {}: {}", response.statusCode(), response.body());
             return "";
         }

@@ -199,7 +199,7 @@ public class AlwaysListeningVoiceService {
     }
 
     private static final String WAKE_GRAMMAR =
-            "[\"netra\", \"hey netra\", \"wake up\", \"wake up netra\", \"jarvis\", \"hey jarvis\", \"computer\", \"assistant\", \"nature\", \"hey nature\", \"neutral\", \"hey neutral\", \"nitro\", \"hey nitro\", \"metro\", \"hey metro\", \"listen\", \"hey\", \"[unk]\"]";
+            "[\"netra\", \"hey netra\", \"wake up netra\", \"jarvis\", \"hey jarvis\", \"nethra\", \"hey nethra\", \"nitro\", \"hey nitro\", \"[unk]\"]";
 
     private File resolveOrDownloadVoskModel() {
         // 1. Configured path (e.g., bundled ./models/vosk-model-small-en-us-0.15)
@@ -298,6 +298,34 @@ public class AlwaysListeningVoiceService {
         log.info("[VoiceService] Vosk acoustic model loaded with custom wake-word grammar successfully.");
     }
 
+    /**
+     * Local offline speech-to-text fallback using the loaded Vosk model (unconstrained vocabulary).
+     * Used when Groq Whisper is unconfigured, offline, or returns an auth error (e.g., HTTP 401).
+     */
+    private String transcribeLocallyWithVosk(byte[] pcmData) {
+        if (voskModel == null || pcmData == null || pcmData.length < 3200) {
+            return "";
+        }
+        try (Recognizer localRec = new Recognizer(voskModel, 16000.0f)) {
+            int offset = 0;
+            int chunkSize = 4096;
+            while (offset < pcmData.length) {
+                int len = Math.min(chunkSize, pcmData.length - offset);
+                localRec.acceptWaveForm(java.util.Arrays.copyOfRange(pcmData, offset, offset + len), len);
+                offset += len;
+            }
+            JsonNode node = objectMapper.readTree(localRec.getFinalResult());
+            String text = node.path("text").asText("").trim();
+            if (!text.isEmpty()) {
+                log.info("[VoiceService] Local Vosk STT fallback transcribed: \"{}\"", text);
+            }
+            return text;
+        } catch (Exception e) {
+            log.warn("[VoiceService] Local Vosk STT fallback failed: {}", e.getMessage());
+            return "";
+        }
+    }
+
     private void initAudioLine() throws LineUnavailableException {
         AudioFormat format = new AudioFormat(16000.0f, 16, 1, true, false);
         DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
@@ -360,23 +388,14 @@ public class AlwaysListeningVoiceService {
                 return false;
             String lower = text.toLowerCase().trim();
 
-            // Broad phonetic matching for "Netra" & universal hands-free wake phrases
+            // Focused phonetic matching for "Netra" & Jarvis wake phrases (avoid generic English words)
             boolean matched = lower.contains("netra")
                     || lower.contains("nethra")
                     || lower.contains("nedra")
                     || lower.contains("hey netra")
-                    || lower.contains("wake up")
+                    || lower.contains("wake up netra")
                     || lower.contains("jarvis")
-                    || lower.contains("computer")
-                    || lower.contains("assistant")
-                    || lower.contains("metro")
-                    || lower.contains("nitro")
-                    || lower.contains("extra")
-                    || lower.contains("nature")
-                    || lower.contains("natural")
-                    || lower.contains("neutral")
-                    || lower.contains("nectar")
-                    || lower.contains("tetra");
+                    || lower.contains("nitro");
 
             if (matched) {
                 log.info("[VoiceService] Wake word detected in audio: \"{}\"", text);
@@ -432,7 +451,7 @@ public class AlwaysListeningVoiceService {
             }
             audioPlayerService.playChime();
             try {
-                Thread.sleep(40);
+                Thread.sleep(180);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -460,7 +479,7 @@ public class AlwaysListeningVoiceService {
             if (rms > speechThreshold) {
                 consecutiveSpeechChunks++;
                 speechMs += chunkDurationMs;
-                if (consecutiveSpeechChunks >= 2) {
+                if (consecutiveSpeechChunks >= 4 && speechMs >= 250) {
                     silenceMs = 0;
                     speechDetected = true;
                 }
@@ -494,8 +513,8 @@ public class AlwaysListeningVoiceService {
         }
 
         byte[] pcmData = speechBaos.toByteArray();
-        if (pcmData.length < 3200 || !speechDetected) {
-            log.info("[VoiceService] Audio buffer insufficient. Returning to standby.");
+        if (pcmData.length < 3200 || !speechDetected || speechMs < 300) {
+            log.info("[VoiceService] Audio buffer insufficient (speechMs={}). Returning to standby.", speechMs);
             currentState = VoiceState.STANDBY;
             statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
             return;
@@ -508,6 +527,23 @@ public class AlwaysListeningVoiceService {
         log.info("[VoiceService] Transcribing {} KB audio via Groq Whisper…", pcmData.length / 1024);
         long sttStartNs = System.nanoTime();
         String transcribedText = transcriptionService.transcribe(pcmData);
+        if (transcriptionService.isAuthFailed()) {
+            log.error("[VoiceService] Groq API key is invalid (HTTP 401/403). Notifying user instead of sending noisy local transcript.");
+            currentState = VoiceState.SPEAKING;
+            String msg = "Chief, my Groq speech key is invalid. Please update GROQ_API_KEY in your dot env file.";
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.SPEAKING, msg);
+            speakWithMicMuted(msg);
+            currentState = VoiceState.STANDBY;
+            statusCapsule.setState(FloatingStatusCapsule.CapsuleState.IDLE);
+            return;
+        }
+        if (transcribedText.isBlank() && !transcriptionService.isConfigured() && voskModel != null) {
+            log.warn("[VoiceService] Groq Whisper not configured; falling back to local offline Vosk STT…");
+            String localText = transcribeLocallyWithVosk(pcmData);
+            if (localText.split("\\s+").length >= 2 || localText.length() >= 6) {
+                transcribedText = localText;
+            }
+        }
         long sttMs = (System.nanoTime() - sttStartNs) / 1_000_000L;
 
         if (transcribedText.isBlank()) {

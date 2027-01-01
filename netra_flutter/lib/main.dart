@@ -112,21 +112,25 @@ class _NetraRootState extends ConsumerState<NetraRoot>
     WidgetsBinding.instance.addObserver(this);
     _settings = widget.initialSettings;
 
-    // Zero-setup first launch: enter the assistant immediately without blocking
-    // on API key entry. If a build-time backend proxy URL is provided, default
-    // to daemon mode pointing at it.
+    // Windows desktop and builds with a build-time backend proxy can start
+    // immediately against the daemon without blocking on onboarding. On a
+    // phone there is no local daemon to reach, so keep onboarding visible on
+    // first launch until the user configures a key or explicitly skips setup.
     if (!_settings.onboarded) {
       final hasBuildProxy = NetraConstants.envBackendUrl.trim().isNotEmpty;
-      _settings = _settings.copyWith(
-        mode: (Platform.isWindows || hasBuildProxy)
-            ? AssistantBackendMode.daemon
-            : _settings.mode,
-        backendUrl: _settings.backendUrl.isEmpty
-            ? SettingsStore.defaultBackendUrlForPlatform()
-            : _settings.backendUrl,
-        onboarded: true,
-      );
-      widget.store.save(_settings);
+      final backendUrl = _settings.backendUrl.isEmpty
+          ? SettingsStore.defaultBackendUrlForPlatform()
+          : _settings.backendUrl;
+      if (Platform.isWindows || hasBuildProxy) {
+        _settings = _settings.copyWith(
+          mode: AssistantBackendMode.daemon,
+          backendUrl: backendUrl,
+          onboarded: true,
+        );
+        widget.store.save(_settings);
+      } else {
+        _settings = _settings.copyWith(backendUrl: backendUrl);
+      }
     }
 
     _assistant = AssistantService(settings: _settings);
@@ -262,7 +266,15 @@ class _NetraRootState extends ConsumerState<NetraRoot>
     final currentState = ref.read(netraStateProvider);
 
     if (!_settings.isConfigured) {
-      notifier.setError('Finish NETRA setup in Settings first.');
+      notifier.setError(
+          'Finish NETRA setup in Settings first. Open Settings and add your Gemini API key.');
+      return;
+    }
+
+    if (_settings.mode == AssistantBackendMode.direct &&
+        !_settings.hasGroqKey) {
+      notifier.setError(
+          'Voice input needs a Groq API key. Open Settings and add one, or type your message below.');
       return;
     }
 

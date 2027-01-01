@@ -67,7 +67,7 @@ class OnboardingScreen extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                'Your personal AI assistant â€” chat, talk, and control your PC.',
+                'Your personal AI assistant — chat, talk, and control your PC.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
@@ -76,11 +76,11 @@ class OnboardingScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 18),
-              Wrap(
+              const Wrap(
                 alignment: WrapAlignment.center,
                 spacing: 8,
                 runSpacing: 8,
-                children: const [
+                children: [
                   _FeaturePill(icon: Icons.chat_bubble_outline_rounded, label: 'Chat'),
                   _FeaturePill(icon: Icons.mic_none_rounded, label: 'Voice'),
                   _FeaturePill(icon: Icons.computer_rounded, label: 'PC control'),

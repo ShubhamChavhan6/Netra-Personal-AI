@@ -150,7 +150,7 @@ class _GlowingOrbState extends State<GlowingOrb>
   }
 }
 
-/// Lightweight gradient-based painter â€” avoids expensive per-frame BoxShadow
+/// Lightweight gradient-based painter — avoids expensive per-frame BoxShadow
 /// blurs while keeping the same neon glowing look at a smooth 60fps.
 class _OrbPainter extends CustomPainter {
   final double time;
